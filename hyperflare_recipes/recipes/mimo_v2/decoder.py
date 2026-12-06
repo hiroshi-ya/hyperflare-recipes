@@ -117,9 +117,9 @@ class _FusedDecoderLayer:
             coordinator=coordinator, session=session, name=name + ".mlp_reduce_add")
             if next_norm is None else None)
 
-    def __call__(self, residual, normalized=None):
+    def __call__(self, residual, normalized, metadata):
         hidden = self.input_norm(residual) if self.input_norm is not None else normalized
-        attended, _ = self.self_attn(hidden)
+        attended, _ = self.self_attn(hidden, metadata)
         normalized = self.post_attention_norm(attended, residual)
         mlp_out = self.mlp(normalized)
         if self.output_norm is not None:
@@ -179,30 +179,39 @@ class PreparedDecoder:
         self.head = PreparedVocabularyProjection(scratch.hidden, weights.head, scratch.local_logits, scratch.logits,
             runtime=vocabulary_runtime, coordinator=coordinator, session=session, name=name + ".head")
 
-    def __call__(self):
+    def __call__(self, metadata, *, records=None):
         hidden = self.embedding()
         if self.vision is not None:
-            self.vision.inject(self.metadata, hidden)
+            self.vision.inject(metadata, hidden)
         normalized = None
         for index, layer in enumerate(self.layers):
             if self.fused:
-                hidden, normalized = layer(hidden, normalized)
+                hidden, normalized = layer(hidden, normalized, metadata)
             else:
-                hidden = layer(hidden)
+                # Compose the canonical layer's residual arithmetic: its forward passes
+                # Transformers kwargs into `self_attn`, which cannot carry per-call
+                # metadata, so the decoder applies the norms and residual sums itself.
+                residual = hidden
+                hidden = layer.input_layernorm(hidden)
+                attended, _ = layer.self_attn(hidden, metadata)
+                hidden = residual + attended
+                residual = hidden
+                hidden = layer.post_attention_layernorm(hidden)
+                hidden = residual + layer.mlp(hidden)
             if index in self.target_layers:
                 column = self.target_layers.index(index) * hidden.shape[-1]
                 self.auxiliary[:, column:column + hidden.shape[-1]].copy_(hidden)
         if self.scoring is not None:
             self.scoring.source.copy_(self.norm(hidden))
             self.scoring()
-            self.scratch.hidden.copy_(self.scoring.source[self.metadata.sample_indices])
+            self.scratch.hidden.copy_(self.scoring.source[metadata.sample_indices])
         else:
-            self.scratch.hidden.copy_(self.norm(hidden[self.metadata.sample_indices]))
+            self.scratch.hidden.copy_(self.norm(hidden[metadata.sample_indices]))
         self.head(self.scratch.hidden)
 
-    def commit(self, counts):
+    def commit(self, counts, records, metadata):
         for layer in self.layers:
-            layer.self_attn.commit(counts)
+            layer.self_attn.commit(counts, records, metadata)
 
     def scratch_tensors(self):
         return (self.auxiliary, *(layer.self_attn.scratch_tensors() for layer in self.layers))
