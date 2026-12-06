@@ -68,7 +68,9 @@ class PreparedFeedForward(torch.nn.Module):
                  num_valid_tokens=None, reduce_output=True):
         super().__init__()
         self.scratch = scratch
-        self.num_valid_tokens = num_valid_tokens
+        # The construction value declares the routing plan's valid-token mode; every
+        # invocation passes its own packed span's count from the forward's metadata.
+        self.has_valid_tokens = num_valid_tokens is not None
         self.dense = self.router_projection = self.router = self.experts = None
         source, output = scratch.normalized, scratch.dense.output
         if weights.mlp is not None:
@@ -89,14 +91,13 @@ class PreparedFeedForward(torch.nn.Module):
                                             coordinator=coordinator, session=session, name=name + ".reduce").functional(session=session)
                           if reduce_output else None)
 
-    def forward(self, hidden_states):
+    def forward(self, hidden_states, metadata):
         if self.dense is not None:
             output = self.dense(hidden_states)
         else:
-            routes = self.router(self.router_projection(hidden_states),
-                                 num_valid_tokens=self.num_valid_tokens)
-            output = self.experts(hidden_states, routes.ids, routes.weights,
-                                  num_valid_tokens=self.num_valid_tokens)
+            valid = metadata.live_counts[:1] if self.has_valid_tokens else None
+            routes = self.router(self.router_projection(hidden_states), num_valid_tokens=valid)
+            output = self.experts(hidden_states, routes.ids, routes.weights, num_valid_tokens=valid)
         if self.reduction is None:
             return output
         return self.reduction(output).view_as(hidden_states)
@@ -127,7 +128,7 @@ class _FusedDecoderLayer:
         hidden = self.input_norm(residual) if self.input_norm is not None else normalized
         attended, _ = self.self_attn(hidden, metadata)
         normalized = self.post_attention_norm(attended, residual)
-        mlp_out = self.mlp(normalized)
+        mlp_out = self.mlp(normalized, metadata)
         if self.output_norm is not None:
             return residual, self.output_norm(mlp_out, residual)
         self.output_add(mlp_out, residual)
@@ -203,7 +204,7 @@ class PreparedDecoder:
                 hidden = residual + attended
                 residual = hidden
                 hidden = layer.post_attention_layernorm(hidden)
-                hidden = residual + layer.mlp(hidden)
+                hidden = residual + layer.mlp(hidden, metadata)
             if index in self.target_layers:
                 column = self.target_layers.index(index) * hidden.shape[-1]
                 self.auxiliary[:, column:column + hidden.shape[-1]].copy_(hidden)
