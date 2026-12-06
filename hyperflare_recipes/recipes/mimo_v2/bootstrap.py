@@ -23,7 +23,6 @@ from ignition.components.capacity import (
     prefill_capacities,
     request_capacity,
 )
-from hyperflare_recipes.components.paged_batch import BatchInputs, PreparedBatch
 from hyperflare_recipes.components.paged_generation import PreparedGeneration
 from hyperflare_recipes.components.paged_maintenance import PreparedMaintenance
 from hyperflare_recipes.components.paged_resume import PreparedResume
@@ -52,6 +51,7 @@ from ignition.preparation.tuning_replicas import TuningReplica
 from ignition.progress import phase
 
 from .recipe import MiMoV2Parameters, RECIPE
+from .batch import BatchInputs, PreparedBatch
 from .decoder import PreparedDecoder, Scratch
 from .dflash import SpeculativePreparation
 from .model import DecoderEnvironment
