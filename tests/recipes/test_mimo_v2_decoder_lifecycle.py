@@ -42,7 +42,7 @@ class FakeAttention:
 
     def __call__(self, hidden, metadata):
         self.calls.append(metadata)
-        return hidden + 1, None
+        return hidden + 1, (hidden, hidden)
 
     def commit(self, counts, records, metadata):
         self.commits = (*getattr(self, "commits", ()), (counts, records, metadata))
@@ -88,11 +88,12 @@ class FakeFusedLayer(FakeLayer):
 
     def __call__(self, residual, normalized, metadata):
         hidden = self.input_norm(residual) if self.input_norm is not None else normalized
-        attended, _ = self.self_attn(hidden, metadata)
+        attended, record = self.self_attn(hidden, metadata)
         mlp_out = self.mlp(hidden if normalized is None else normalized, metadata)
         # The fused collectives update the residual in place; the returned value is
-        # the updated residual the decoder taps and feeds forward.
-        return residual + mlp_out, mlp_out
+        # the updated residual the decoder taps and feeds forward, with the
+        # attention's verification record.
+        return residual + mlp_out, mlp_out, record
 
 
 class FakeFirstNorm(torch.nn.Module):
@@ -204,3 +205,13 @@ def test_commit_fans_out_to_every_layer(monkeypatch):
     for layer in d.layers:
         layer_counts, layer_records, layer_metadata = layer.self_attn.commits[-1]
         assert layer_counts is counts and layer_records == "records" and layer_metadata is metadata
+
+
+def test_verify_decoder_returns_per_layer_records(monkeypatch):
+    """A verify-mode decoder collects each layer's record into the returned records."""
+    d = decoder(monkeypatch)
+    d.verify = True
+    metadata = DecoderMetadata.allocate(8, 2, 4, "cpu")
+    _, _, _, records = d(metadata)
+    assert len(records) == len(d.layers)
+    assert all(record is not None for record in records)

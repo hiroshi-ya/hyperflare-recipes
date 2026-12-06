@@ -195,7 +195,9 @@ def test_commit_computes_slots_from_per_call_metadata(monkeypatch):
     m.state_rows.copy_(torch.tensor((1, 2)))
     m.requests.copy_(torch.tensor((0, 1, 1, 1, 1, 1, 0, 0)))
     counts = torch.tensor((2, 4))
-    layer.commit(counts, None, m)
+    record_key = torch.zeros((8, layer.kv_heads, layer.geometry.key_dim), dtype=torch.float8_e4m3fn)
+    record_value = torch.zeros((8, layer.kv_heads, layer.geometry.value_dim), dtype=torch.float8_e4m3fn)
+    layer.commit(counts, (record_key, record_value), m)
     # A committed position is inside its request's accepted count and maps to the
     # circular row's window slot; everything else stays absent.
     offset = m.positions - m.starts[m.requests]

@@ -138,12 +138,14 @@ class PreparedAttention(torch.nn.Module):
                     width = metadata.max_query_tokens
                     staging_pages = (geometry.window + width + PAGE_TOKENS - 1) // PAGE_TOKENS
                     key, value = key[:rows * staging_pages], value[:rows * staging_pages]
-                    self.retained_key = torch.zeros((self.tokens, self.kv_heads, geometry.key_dim),
-                                                    dtype=torch.float8_e4m3fn, device=source.device)
-                    self.retained_value = torch.zeros((self.tokens, self.kv_heads, geometry.value_dim),
-                                                      dtype=torch.float8_e4m3fn, device=source.device)
-                    self.commit_writer = PreparedPagedKVWriter(self.retained_key, self.retained_value,
-                        self.key_cache, self.value_cache, self.slots, session=session, name=name + ".commit")
+                    # Declaration examples for the commit writer's row geometry;
+                    # the commit writes the invocation's record rows per call.
+                    record_key = torch.zeros((self.tokens, self.kv_heads, geometry.key_dim),
+                                             dtype=torch.float8_e4m3fn, device=source.device)
+                    record_value = torch.zeros((self.tokens, self.kv_heads, geometry.value_dim),
+                                               dtype=torch.float8_e4m3fn, device=source.device)
+                    self.commit_writer = PreparedPagedKVWriter(record_key, record_value,
+                        self.key_cache, self.value_cache, self.slots, session=session, name=name + ".commit").functional()
                 self.staged_key, self.staged_value = key, value
                 self.pages = torch.arange(key.shape[0], dtype=torch.int32, device=source.device).view(rows, -1)
                 pages = self.pages
@@ -189,6 +191,7 @@ class PreparedAttention(torch.nn.Module):
 
     def forward(self, hidden_states, metadata, **kwargs):
         s, m, a = self.scratch, metadata, self.geometry
+        record = None
         tokens = hidden_states.shape[0]
         device = hidden_states.device
         projected = self.projection(hidden_states.reshape(-1, hidden_states.shape[-1]))
@@ -229,12 +232,13 @@ class PreparedAttention(torch.nn.Module):
             self.lengths.copy_(m.starts.clamp(max=a.window).int() + m.lengths)
             pages, query_start_loc = self.pages, m.query_start_loc
         else:
-            self.retained_key.copy_(key)
-            self.retained_value.copy_(value)
             stage_windows(self.key_cache, key, s.window_key, m)
             stage_windows(self.value_cache, value, s.window_value, m)
             self.lengths.copy_(m.starts.clamp(max=a.window).int() + m.lengths)
             pages, query_start_loc = self.pages, m.query_start_loc
+            # Verification records this layer's projected rows so accepting a
+            # prefix can write them into the request's circular history.
+            record = (key, value)
         if self.writer is not None:
             self.writer(key, value, self.slots)
         attended = self.attention(query, cache_seqlens=self.lengths, page_table=pages, cu_seqlens_q=query_start_loc)
@@ -242,9 +246,20 @@ class PreparedAttention(torch.nn.Module):
             commit_window(self.key_cache, key, m.state_rows[0], m.starts[0], m.lengths[0])
             commit_window(self.value_cache, value, m.state_rows[0], m.starts[0], m.lengths[0])
         partial = self.output_projection(attended.flatten(1))
-        if self.reduction is None:
-            return partial, None
-        return self.reduction(partial).view_as(hidden_states), None
+        reduced = self.reduction(partial).view_as(hidden_states) if self.reduction is not None else partial
+        return reduced, record
+
+    def commit(self, counts, records, metadata):
+        if self.commit_writer is not None:
+            m, window = metadata, self.geometry.window
+            key, value = records
+            offset = m.positions - m.starts[m.requests]
+            self.slots.copy_(torch.where((m.positions >= 0) & (offset < counts[m.requests]),
+                m.state_rows[m.requests] * window + m.positions.remainder(window), -1))
+            self.commit_writer(key, value, self.slots)
+
+    def scratch_tensors(self):
+        return (self.slots, self.lengths)
 
     def functional(self, *, session):
         """Return attention whose per-forward temporaries are invocation-local.
@@ -266,15 +281,3 @@ class PreparedAttention(torch.nn.Module):
         frequencies = metadata.positions.clamp_min(0).float()[:, None] * self.inverse[None]
         angles = torch.cat((frequencies, frequencies), -1)
         return angles.cos().bfloat16(), angles.sin().bfloat16()
-
-    def commit(self, counts, records, metadata):
-        if self.commit_writer is not None:
-            m, window = metadata, self.geometry.window
-            offset = m.positions - m.starts[m.requests]
-            self.slots.copy_(torch.where((m.positions >= 0) & (offset < counts[m.requests]),
-                m.state_rows[m.requests] * window + m.positions.remainder(window), -1))
-            self.commit_writer(self.retained_key, self.retained_value, self.slots)
-
-    def scratch_tensors(self):
-        retained = () if self.commit_writer is None else (self.retained_key, self.retained_value)
-        return (self.slots, self.lengths, *retained)

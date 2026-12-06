@@ -126,13 +126,13 @@ class _FusedDecoderLayer:
 
     def __call__(self, residual, normalized, metadata):
         hidden = self.input_norm(residual) if self.input_norm is not None else normalized
-        attended, _ = self.self_attn(hidden, metadata)
+        attended, record = self.self_attn(hidden, metadata)
         normalized = self.post_attention_norm(attended, residual)
         mlp_out = self.mlp(normalized, metadata)
         if self.output_norm is not None:
-            return residual, self.output_norm(mlp_out, residual)
+            return residual, self.output_norm(mlp_out, residual), record
         self.output_add(mlp_out, residual)
-        return residual, None
+        return residual, None, record
 
 
 def canonical_norm(norm_type, weight, eps):
@@ -147,6 +147,10 @@ class PreparedDecoder:
                  vocabulary_runtime, coordinator, session, name, workspace, scoring=None):
         layer_type, norm_type = environment.canonical
         self.weights, self.scratch, self.metadata, self.pool = weights, scratch, metadata, pool
+        self.mode = mode
+        # Verification rounds record every layer's projected rows so accepting a
+        # prefix can write them into the requests' circular histories.
+        self.verify = mode == "verify"
         self.vision = environment.vision if mode == "prefill" else None
         c = weights.config.text
         self.embedding = PreparedEmbedding(weights.embedding, metadata.token_ids, scratch.embedding,
@@ -193,21 +197,24 @@ class PreparedDecoder:
         auxiliary = (torch.empty((hidden.shape[0], self.auxiliary.shape[1]),
                                 dtype=torch.bfloat16, device=hidden.device)
                      if self.target_layers else None)
+        verification = [] if self.verify else None
         normalized = None
         for index, layer in enumerate(self.layers):
             if self.fused:
-                hidden, normalized = layer(hidden, normalized, metadata)
+                hidden, normalized, record = layer(hidden, normalized, metadata)
             else:
                 # Compose the canonical layer's residual arithmetic: its forward passes
                 # Transformers kwargs into `self_attn`, which cannot carry per-call
                 # metadata, so the decoder applies the norms and residual sums itself.
                 residual = hidden
                 hidden = layer.input_layernorm(hidden)
-                attended, _ = layer.self_attn(hidden, metadata)
+                attended, record = layer.self_attn(hidden, metadata)
                 hidden = residual + attended
                 residual = hidden
                 hidden = layer.post_attention_layernorm(hidden)
                 hidden = residual + layer.mlp(hidden, metadata)
+            if verification is not None:
+                verification.append(record)
             if self.target_layers and index in self.target_layers:
                 column = self.target_layers.index(index) * hidden.shape[-1]
                 auxiliary[:, column:column + hidden.shape[-1]].copy_(hidden)
@@ -217,7 +224,7 @@ class PreparedDecoder:
             # select the head's input from the normalized rows like the plain path.
             self.scoring(normalized)
         logits = self.head(normalized[metadata.sample_indices])
-        return hidden, logits, auxiliary, records
+        return hidden, logits, auxiliary, verification
 
     def functional(self, *, session):
         """Return a decoder whose temporaries are invocation-local values.
