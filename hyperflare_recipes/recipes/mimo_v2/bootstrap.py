@@ -23,7 +23,6 @@ from ignition.components.capacity import (
     prefill_capacities,
     request_capacity,
 )
-from hyperflare_recipes.components.paged_generation import PreparedGeneration
 from hyperflare_recipes.components.paged_maintenance import PreparedMaintenance
 from hyperflare_recipes.components.paged_resume import PreparedResume
 from hyperflare_recipes.components.parallel import TensorParallelShard
@@ -54,6 +53,7 @@ from .recipe import MiMoV2Parameters, RECIPE
 from .batch import BatchInputs, PreparedBatch
 from .decoder import PreparedDecoder, Scratch
 from .dflash import SpeculativePreparation
+from .generation import PreparedGeneration
 from .model import DecoderEnvironment
 from .pool import PAGE_TOKENS, ContinuationPool, continuation_layout, page_bytes
 from .frontend import chat_template_asset
@@ -383,6 +383,7 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
                         completion,
                         frame,
                         sequence,
+                        pool=pool,
                         runtime=collective,
                         coordinator=coordinator,
                         session=session,
