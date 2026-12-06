@@ -23,7 +23,7 @@ from ignition.components.capacity import (
     prefill_capacities,
     request_capacity,
 )
-from hyperflare_recipes.components.paged_batch import BatchInputs, Metadata, PreparedBatch
+from hyperflare_recipes.components.paged_batch import BatchInputs, PreparedBatch
 from hyperflare_recipes.components.paged_generation import PreparedGeneration
 from hyperflare_recipes.components.paged_maintenance import PreparedMaintenance
 from hyperflare_recipes.components.paged_resume import PreparedResume
@@ -57,6 +57,7 @@ from .dflash import SpeculativePreparation
 from .model import DecoderEnvironment
 from .pool import PAGE_TOKENS, ContinuationPool, continuation_layout, page_bytes
 from .frontend import chat_template_asset
+from .state import DecoderMetadata
 from .vision import FEATURES, PATCH_CAPACITIES, VISION_WIDTH, PreparedVision, VisionInputs, VisionScratch
 from .vision_state import PreparedVisionGeneration
 from ignition.components.vision_state import PrefillVisionInputs, VisionState
@@ -350,7 +351,7 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
                 for capacity in capacities:
                     rows = 1 if mode == "prefill" else capacity
                     name = f"{kind}{capacity}" + (suffix if mode == "prefill" else "")
-                    metadata[name] = Metadata.allocate(capacity, rows, blocks, device)
+                    metadata[name] = DecoderMetadata.allocate(capacity, rows, blocks, device)
                     storage = prefill_storage if mode == "prefill" else decoder_storage
                     scratch[name] = storage.rows(capacity, rows)
                     decoder = PreparedDecoder(
