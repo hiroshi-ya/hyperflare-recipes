@@ -31,23 +31,26 @@ class PreparedContext:
     """Project accepted target features once into all draft layers' context K/V."""
 
     def __init__(self, weights, auxiliary, metadata, pool, *, session, name, workspace, runtime, coordinator):
-        self.metadata, self.pool = metadata, pool
+        self.pool = pool
         c, a = weights.config.draft, weights.config.draft.attention
         self.window = a.window
         self.value_scale = c.text["dflash_config"].get("attention_value_scale", 1.)
         tokens, device = auxiliary.shape[0], auxiliary.device
         heads, kv_heads = a.local(weights.shard)
         hidden = c.text["hidden_size"]
+        # Declaration examples: the projections and gather read their shapes from
+        # these tensors at preparation, and every invocation allocates its own
+        # projected rows.
         self.local = torch.zeros((tokens, hidden // weights.shard.world_size), dtype=auxiliary.dtype, device=device)
         self.projected = torch.zeros((tokens, hidden), dtype=auxiliary.dtype, device=device)
         self.project = UnquantizedProjection(auxiliary, weights.draft.projection, self.local,
-                                             session=session, name=name + ".project")
+                                             session=session, name=name + ".project").functional(session=session)
         self.gather = PreparedAllGather(self.local, self.projected, runtime=runtime, coordinator=coordinator,
-                                       session=session, name=name + ".gather")
+                                       session=session, name=name + ".gather").functional(session=session)
         self.norm = canonical_norm(Qwen3RMSNorm, weights.draft.hidden_norm, c.text["rms_norm_eps"])
         self.kv = torch.zeros((tokens, weights.draft.context_kv.shape[0]), dtype=auxiliary.dtype, device=device)
         self.project_kv = UnquantizedProjection(self.projected, weights.draft.context_kv, self.kv,
-                                               session=session, name=name + ".kv")
+                                               session=session, name=name + ".kv").functional(session=session)
         self.key = torch.zeros((tokens, kv_heads, a.key_dim), dtype=auxiliary.dtype, device=device)
         self.value = torch.zeros((tokens, kv_heads, a.value_dim), dtype=auxiliary.dtype, device=device)
         self.slots = torch.full((tokens,), -1, dtype=torch.int64, device=device)
@@ -56,27 +59,42 @@ class PreparedContext:
         for index, layer in enumerate(weights.draft.layers):
             norm = canonical_norm(Qwen3RMSNorm, layer.key_norm, c.text["rms_norm_eps"])
             writer = PreparedPagedKVWriter(self.key, self.value, pool.reserved_region(f"draft{index}.key"),
-                pool.reserved_region(f"draft{index}.value"), self.slots, session=session, name=f"{name}.{index}.write")
+                pool.reserved_region(f"draft{index}.value"), self.slots, session=session, name=f"{name}.{index}.write").functional()
             self.stages.append((norm, writer))
 
-    def __call__(self, auxiliary, counts):
-        m = self.metadata
+    def functional(self, *, session):
+        """Return a context whose projected rows are invocation-local values.
+
+        The cache-write slots stay explicit: they carry the draft window writes
+        into the pool's reserved rows for the same invocation.
+        """
+        self.project.functional(session=session)
+        self.gather.functional(session=session)
+        self.project_kv.functional(session=session)
+        return self
+
+    def release_outputs(self, *, session=None):
+        """Speculative rounds call this after preparing; functionalization is idempotent."""
+        return self.functional(session=session)
+
+    def __call__(self, auxiliary, counts, metadata):
+        m = metadata
         offset = m.positions - m.starts[m.requests]
         count = counts[m.requests]
         live = (m.positions >= 0) & (offset < count) & (offset >= (count - self.window).clamp_min(0))
         self.slots.copy_(torch.where(live, m.state_rows[m.requests] * self.window + m.positions % self.window, -1))
-        self.projected.copy_(self.norm(self.gather(self.project(auxiliary))))
-        self.project_kv(self.projected)
+        projected = self.norm(self.gather(self.project(auxiliary)))
+        self.project_kv(projected)
         width = self.key.shape[1] * self.key.shape[2]
         chunks = self.kv.view(self.kv.shape[0], len(self.stages), -1)
         for index, (norm, writer) in enumerate(self.stages):
             key = norm(chunks[:, index, :width].view_as(self.key))
             self.key.copy_(partial_rotary(key, m.positions, self.inverse))
             self.value.copy_(chunks[:, index, width:].view_as(self.value) * self.value_scale)
-            writer()
+            writer(self.key, self.value, self.slots)
 
     def scratch_tensors(self):
-        return (self.local, self.projected, self.kv, self.key, self.value, self.slots)
+        return (self.kv, self.key, self.value, self.slots)
 
 
 @dataclass(frozen=True)
