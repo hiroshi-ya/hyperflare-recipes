@@ -19,23 +19,21 @@ from .pool import PAGE_TOKENS
 
 @dataclass(frozen=True)
 class AttentionScratch:
-    query: torch.Tensor
-    key: torch.Tensor
-    value: torch.Tensor
-    attended: torch.Tensor
-    partial: torch.Tensor
-    output: torch.Tensor
     window_key: torch.Tensor
     window_value: torch.Tensor
 
     @classmethod
     def allocate(cls, config, shard, tokens, device, *, requests=1, buffers=None):
-        """Size the scratch for the widest layer; layers with fewer KV heads view its leading bytes."""
+        """Size the sliding-window staging for the widest layer; narrower layers view its leading bytes.
+
+        Query, key, value, attended, and reduction temporaries are allocated inside
+        each forward and planned by the compiler, so only the window staging, whose
+        lifetime crosses the staged-attention and cache-write calls, stays explicit.
+        """
         geometries = [config.attention(i) for i in range(config.layers)]
-        if len({(a.heads, a.key_dim, a.value_dim) for a in geometries}) != 1:
-            raise ValueError("MiMo attention scratch requires matching query head counts and head dimensions")
+        if len({(a.key_dim, a.value_dim) for a in geometries}) != 1:
+            raise ValueError("MiMo attention scratch requires matching key and value dimensions")
         geometry = geometries[0]
-        heads = geometry.local(shard)[0]
         kv_heads = max(a.local(shard)[1] for a in geometries)
         def zeros(*shape, dtype=torch.bfloat16):
             return (torch.zeros(shape, dtype=dtype, device=device) if buffers is None
@@ -43,30 +41,25 @@ class AttentionScratch:
         window = max(a.window for a in geometries)
         pages = max((tokens + max(window, 0) + PAGE_TOKENS - 1) // PAGE_TOKENS,
                     requests * ((max(window, 0) + 8 + PAGE_TOKENS - 1) // PAGE_TOKENS))
-        return cls(zeros(tokens, heads, geometry.key_dim), zeros(tokens, kv_heads, geometry.key_dim),
-            zeros(tokens, kv_heads, geometry.value_dim), zeros(tokens, heads, geometry.value_dim),
-            zeros(tokens, config.text["hidden_size"]), zeros(tokens, config.text["hidden_size"]),
-            zeros(pages, PAGE_TOKENS, kv_heads, geometry.key_dim, dtype=torch.float8_e4m3fn),
-            zeros(pages, PAGE_TOKENS, kv_heads, geometry.value_dim, dtype=torch.float8_e4m3fn))
+        return cls(zeros(pages, PAGE_TOKENS, kv_heads, geometry.key_dim, dtype=torch.float8_e4m3fn),
+                   zeros(pages, PAGE_TOKENS, kv_heads, geometry.value_dim, dtype=torch.float8_e4m3fn))
 
     def rows(self, tokens):
-        return type(self)(*(getattr(self, name) if name.startswith("window_") else getattr(self, name)[:tokens]
-                            for name in self.__dataclass_fields__))
+        return self
 
     def for_kv_heads(self, kv_heads):
-        """View the KV scratch at one layer's local head count over the leading bytes of each buffer.
+        """View the window staging at one layer's local head count over the leading bytes of each buffer.
 
         Layers run serially on one stream, so a narrower layer reuses the wider layer's storage.
         """
-        if not 0 < kv_heads <= self.key.shape[1]:
+        if not 0 < kv_heads <= self.window_key.shape[2]:
             raise ValueError("a layer's KV heads must fit the allocated attention scratch")
 
         def narrow(tensor, *leading):
             count = math.prod(leading) * kv_heads * tensor.shape[-1]
             return tensor.flatten()[:count].view(*leading, kv_heads, tensor.shape[-1])
 
-        return replace(self, key=narrow(self.key, self.key.shape[0]), value=narrow(self.value, self.value.shape[0]),
-                       window_key=narrow(self.window_key, *self.window_key.shape[:2]),
+        return replace(self, window_key=narrow(self.window_key, *self.window_key.shape[:2]),
                        window_value=narrow(self.window_value, *self.window_value.shape[:2]))
 
 
@@ -100,19 +93,31 @@ class PreparedAttention(torch.nn.Module):
                  runtime, coordinator, session, name, workspace, reduce_output=True):
         super().__init__()
         self.geometry = config.attention(layer)
-        scratch = self.scratch = scratch.for_kv_heads(self.geometry.local(shard)[1])
+        self.heads, self.kv_heads = self.geometry.local(shard)
+        scratch = self.scratch = scratch.for_kv_heads(self.kv_heads)
         if mode not in ("prefill", "decode", "verify"):
             raise ValueError(f"unsupported MiMo attention mode: {mode}")
         self.mode, self.pool, self.layer = mode, pool, layer
         self.chunks = config.qkv_chunks(layer, shard)
+        self.tokens = source.shape[0]
+        # Declaration examples: the kernel and projections read their shapes from
+        # these tensors at preparation, and every forward allocates its own
+        # temporaries with the same shapes. They retain no per-forward values.
+        local = self.geometry.local(shard)
         self.projection = BlockFP8Projection(source, weights.qkv, session=session, name=name + ".qkv")
-        attended = scratch.attended.flatten(1)
+        projected = torch.empty((self.tokens, sum(chunk.padded_rows for chunk in self.chunks)),
+                                dtype=torch.bfloat16, device=source.device)
+        attended = torch.empty((self.tokens, local[0] * self.geometry.value_dim),
+                               dtype=torch.bfloat16, device=source.device)
+        partial = torch.empty((self.tokens, source.shape[1]), dtype=torch.bfloat16, device=source.device)
         if isinstance(weights.output, BlockFP8Weight):
-            self.output_projection = BlockFP8Projection(attended, weights.output, session=session, name=name + ".output")
+            self.output_projection = BlockFP8Projection(attended, weights.output, partial,
+                                                        session=session, name=name + ".output")
         else:
-            self.output_projection = UnquantizedProjection(attended, weights.output, scratch.partial,
+            self.output_projection = UnquantizedProjection(attended, weights.output, partial,
                                                            session=session, name=name + ".output")
-        self.reduction = (PreparedAllReduce(scratch.partial, scratch.output, runtime=runtime,
+        reduced = torch.empty_like(partial)
+        self.reduction = (PreparedAllReduce(partial, reduced, runtime=runtime,
                                             coordinator=coordinator, session=session, name=name + ".reduce")
                           if reduce_output else None)
         geometry = self.geometry
@@ -133,7 +138,10 @@ class PreparedAttention(torch.nn.Module):
                     width = metadata.max_query_tokens
                     staging_pages = (geometry.window + width + PAGE_TOKENS - 1) // PAGE_TOKENS
                     key, value = key[:rows * staging_pages], value[:rows * staging_pages]
-                    self.retained_key, self.retained_value = torch.zeros_like(scratch.key), torch.zeros_like(scratch.value)
+                    self.retained_key = torch.zeros((self.tokens, self.kv_heads, geometry.key_dim),
+                                                    dtype=torch.float8_e4m3fn, device=source.device)
+                    self.retained_value = torch.zeros((self.tokens, self.kv_heads, geometry.value_dim),
+                                                      dtype=torch.float8_e4m3fn, device=source.device)
                     self.commit_writer = PreparedPagedKVWriter(self.retained_key, self.retained_value,
                         self.key_cache, self.value_cache, self.slots, session=session, name=name + ".commit")
                 self.staged_key, self.staged_value = key, value
@@ -151,15 +159,20 @@ class PreparedAttention(torch.nn.Module):
             pages = metadata.page_table
         self.writer = None
         if geometry.window < 0 or mode == "decode":
-            self.writer = PreparedPagedKVWriter(scratch.key, scratch.value, key, value, self.slots,
-                                                  session=session, name=name + ".cache_write")
+            # The staged rows and their cache-write slots are per-call operands; the
+            # writer retains only its cache bindings and prepared plan.
+            self.writer = PreparedPagedKVWriter(key, value, key, value, self.slots,
+                                                  session=session, name=name + ".cache_write").functional()
         if geometry.window > 0:
             tuning_page_count = (key.shape[0] if mode in ("prefill", "verify") else
                                  int(pool.memory_capacity[0].item()))
         else:
             tuning_page_count = int(pool.memory_capacity[1].item())
-        self.attention = PreparedPagedAttention(scratch.query, key, value, pages, self.lengths,
-            metadata.query_start_loc, scratch.attended, sink=weights.sink, mode=mode, window=window,
+        query = torch.empty((self.tokens, local[0], geometry.key_dim), dtype=torch.bfloat16, device=source.device)
+        kernel_output = torch.empty((self.tokens, local[0] * geometry.value_dim),
+                                    dtype=torch.bfloat16, device=source.device)
+        self.attention = PreparedPagedAttention(query, key, value, pages, self.lengths,
+            metadata.query_start_loc, kernel_output, sink=weights.sink, mode=mode, window=window,
             tuning_page_count=tuning_page_count,
             width=1 if mode == "prefill" else metadata.max_query_tokens,
             session=session, workspace=workspace, name=name + ".attention")
@@ -176,23 +189,25 @@ class PreparedAttention(torch.nn.Module):
 
     def forward(self, hidden_states, metadata, **kwargs):
         s, m, a = self.scratch, metadata, self.geometry
+        tokens = hidden_states.shape[0]
+        device = hidden_states.device
         projected = self.projection(hidden_states.reshape(-1, hidden_states.shape[-1]))
-        query, key, value, offset = [], [], [], 0
+        chunks_q, chunks_k, chunks_v, offset = [], [], [], 0
         for chunk in self.chunks:
             q_end, k_end = offset + chunk.query_rows, offset + chunk.query_rows + chunk.key_rows
-            query.append(projected[:, offset:q_end])
-            key.append(projected[:, q_end:k_end])
-            value.append(projected[:, k_end:k_end + chunk.value_rows])
+            chunks_q.append(projected[:, offset:q_end])
+            chunks_k.append(projected[:, q_end:k_end])
+            chunks_v.append(projected[:, k_end:k_end + chunk.value_rows])
             offset += chunk.padded_rows
-        q = torch.cat(query, -1).view_as(s.query)
-        k = torch.cat(key, -1).view_as(s.key)
-        v = torch.cat(value, -1).view_as(s.value)
-        frequencies = m.positions.clamp_min(0).float()[:, None] * self.inverse[None]
-        angles = torch.cat((frequencies, frequencies), -1)
-        cos, sin = angles.cos().bfloat16(), angles.sin().bfloat16()
-        s.query.copy_(self._rotary(q, cos, sin))
-        s.key.copy_(self._rotary(k, cos, sin))
-        s.value.copy_(v if self.value_scale is None else v * self.value_scale)
+        # Compiler-planned temporaries: their dependencies give Inductor the reuse
+        # order, replacing the prepared scratch this layer copied into before.
+        query = torch.empty((tokens, self.heads, a.key_dim), dtype=torch.bfloat16, device=device)
+        key = torch.empty((tokens, self.kv_heads, a.key_dim), dtype=torch.bfloat16, device=device)
+        value = torch.empty((tokens, self.kv_heads, a.value_dim), dtype=torch.bfloat16, device=device)
+        query.copy_(self._rotary(torch.cat(chunks_q, -1).view_as(query), *self._angles(m)))
+        key.copy_(self._rotary(torch.cat(chunks_k, -1).view_as(key), *self._angles(m)))
+        projected_value = torch.cat(chunks_v, -1).view_as(value)
+        value.copy_(projected_value if self.value_scale is None else projected_value * self.value_scale)
         if a.window < 0:
             columns = (m.positions.clamp_min(0) // PAGE_TOKENS).clamp(max=m.token_page_table.shape[1] - 1)
             rows = torch.arange(m.positions.numel(), device=m.positions.device)
@@ -209,27 +224,32 @@ class PreparedAttention(torch.nn.Module):
             pages, query_start_loc = self.pages, m.query_start_loc
         elif self.mode == "prefill":
             row, start, length = m.state_rows[0], m.starts[0], m.lengths[0]
-            stage_window(self.key_cache, s.key, s.window_key, row, start, length)
-            stage_window(self.value_cache, s.value, s.window_value, row, start, length)
+            stage_window(self.key_cache, key, s.window_key, row, start, length)
+            stage_window(self.value_cache, value, s.window_value, row, start, length)
             self.lengths.copy_(m.starts.clamp(max=a.window).int() + m.lengths)
             pages, query_start_loc = self.pages, m.query_start_loc
         else:
-            self.retained_key.copy_(s.key)
-            self.retained_value.copy_(s.value)
-            stage_windows(self.key_cache, s.key, self.staged_key, m)
-            stage_windows(self.value_cache, s.value, self.staged_value, m)
+            self.retained_key.copy_(key)
+            self.retained_value.copy_(value)
+            stage_windows(self.key_cache, key, s.window_key, m)
+            stage_windows(self.value_cache, value, s.window_value, m)
             self.lengths.copy_(m.starts.clamp(max=a.window).int() + m.lengths)
             pages, query_start_loc = self.pages, m.query_start_loc
         if self.writer is not None:
-            self.writer()
-        self.attention(s.query, cache_seqlens=self.lengths, page_table=pages, cu_seqlens_q=query_start_loc)
+            self.writer(key, value, self.slots)
+        attended = self.attention(query, cache_seqlens=self.lengths, page_table=pages, cu_seqlens_q=query_start_loc)
         if a.window > 0 and self.mode == "prefill":
-            commit_window(self.key_cache, s.key, m.state_rows[0], m.starts[0], m.lengths[0])
-            commit_window(self.value_cache, s.value, m.state_rows[0], m.starts[0], m.lengths[0])
-        s.partial.copy_(self.output_projection(s.attended.flatten(1)))
+            commit_window(self.key_cache, key, m.state_rows[0], m.starts[0], m.lengths[0])
+            commit_window(self.value_cache, value, m.state_rows[0], m.starts[0], m.lengths[0])
+        partial = self.output_projection(attended.flatten(1))
         if self.reduction is None:
-            return s.partial, None
-        return self.reduction(s.partial).view_as(hidden_states), None
+            return partial, None
+        return self.reduction(partial).view_as(hidden_states), None
+
+    def _angles(self, metadata):
+        frequencies = metadata.positions.clamp_min(0).float()[:, None] * self.inverse[None]
+        angles = torch.cat((frequencies, frequencies), -1)
+        return angles.cos().bfloat16(), angles.sin().bfloat16()
 
     def commit(self, counts, records, metadata):
         if self.commit_writer is not None:
@@ -237,7 +257,7 @@ class PreparedAttention(torch.nn.Module):
             offset = m.positions - m.starts[m.requests]
             self.slots.copy_(torch.where((m.positions >= 0) & (offset < counts[m.requests]),
                 m.state_rows[m.requests] * window + m.positions.remainder(window), -1))
-            self.commit_writer()
+            self.commit_writer(self.retained_key, self.retained_value, self.slots)
 
     def scratch_tensors(self):
         retained = () if self.commit_writer is None else (self.retained_key, self.retained_value)

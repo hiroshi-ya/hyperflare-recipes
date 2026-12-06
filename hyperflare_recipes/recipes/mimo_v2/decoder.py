@@ -68,34 +68,35 @@ class PreparedFeedForward(torch.nn.Module):
                  num_valid_tokens=None, reduce_output=True):
         super().__init__()
         self.scratch = scratch
+        self.num_valid_tokens = num_valid_tokens
         self.dense = self.router_projection = self.router = self.experts = None
         source, output = scratch.normalized, scratch.dense.output
         if weights.mlp is not None:
             self.dense = PreparedMLP(source, weights.mlp, scratch.dense.gate_up, scratch.dense.intermediate,
-                output, session=session, name=name, workspace=workspace)
+                output, session=session, name=name, workspace=workspace).functional(session=session)
         else:
             self.router_projection = UnquantizedProjection(source, weights.router, scratch.router_logits,
-                                                           session=session, name=name + ".gate")
+                                                           session=session, name=name + ".gate").functional(session=session)
             c = config.text
             self.router = PreparedRouter(scratch.router_logits, scratch.router, session=session,
                 name=name + ".route", score_func=c["scoring_func"], renormalize=c["norm_topk_prob"],
                 routed_scaling_factor=c.get("routed_scaling_factor") or 1., correction_bias=weights.correction,
-                num_valid_tokens=num_valid_tokens)
+                num_valid_tokens=num_valid_tokens).functional(session=session)
             self.experts = PreparedRoutedExperts(source, weights.experts, scratch.router.ids, scratch.router.weights,
                 output, session=session, name=name + ".experts", workspace=workspace,
-                router_plan=self.router.plan)
+                router_plan=self.router.plan).functional(session=session)
         self.reduction = (PreparedAllReduce(output, scratch.reduced, runtime=runtime,
-                                            coordinator=coordinator, session=session, name=name + ".reduce")
+                                            coordinator=coordinator, session=session, name=name + ".reduce").functional(session=session)
                           if reduce_output else None)
 
     def forward(self, hidden_states):
-        if hidden_states is not self.scratch.normalized:
-            self.scratch.normalized.copy_(hidden_states.reshape_as(self.scratch.normalized))
         if self.dense is not None:
-            output = self.dense(self.scratch.normalized)
+            output = self.dense(hidden_states)
         else:
-            self.router(self.router_projection(self.scratch.normalized))
-            output = self.experts()
+            routes = self.router(self.router_projection(hidden_states),
+                                 num_valid_tokens=self.num_valid_tokens)
+            output = self.experts(hidden_states, routes.ids, routes.weights,
+                                  num_valid_tokens=self.num_valid_tokens)
         if self.reduction is None:
             return output
         return self.reduction(output).view_as(hidden_states)
@@ -106,15 +107,20 @@ class _FusedDecoderLayer:
                  first, next_norm):
         self.self_attn, self.mlp = attention, mlp
         self.input_norm = (PreparedRMSNorm(scratch.embedding, weights.input_norm, scratch.normalized,
-            eps=epsilon, session=session, name=name + ".input_norm") if first else None)
-        self.post_attention_norm = PreparedAllReduceRMSNorm(scratch.attention.partial, scratch.embedding,
+            eps=epsilon, session=session, name=name + ".input_norm").functional() if first else None)
+        # The attention and feed-forward outputs are per-call values; the fused
+        # reduce-norm collectives take them as invocation sources and allocate their
+        # normalized results inside the forward. The running residual stays in the
+        # decoder's persistent embedding row storage.
+        attended = torch.empty_like(scratch.embedding)
+        self.post_attention_norm = PreparedAllReduceRMSNorm(attended, scratch.embedding,
             weights.post_attention_norm, scratch.normalized, eps=epsilon, runtime=runtime,
-            coordinator=coordinator, session=session, name=name + ".attention_reduce_norm")
-        self.output_norm = (None if next_norm is None else PreparedAllReduceRMSNorm(scratch.dense.output,
-            scratch.embedding, next_norm, scratch.normalized, eps=epsilon, runtime=runtime,
-            coordinator=coordinator, session=session, name=name + ".mlp_reduce_norm"))
+            coordinator=coordinator, session=session, name=name + ".attention_reduce_norm").functional(session=session)
+        self.output_norm = (None if next_norm is None else PreparedAllReduceRMSNorm(
+            scratch.dense.output, scratch.embedding, next_norm, scratch.normalized, eps=epsilon, runtime=runtime,
+            coordinator=coordinator, session=session, name=name + ".mlp_reduce_norm").functional(session=session))
         self.output_add = (PreparedAllReduceAdd(scratch.dense.output, scratch.embedding, runtime=runtime,
-            coordinator=coordinator, session=session, name=name + ".mlp_reduce_add")
+            coordinator=coordinator, session=session, name=name + ".mlp_reduce_add").functional(session=session)
             if next_norm is None else None)
 
     def __call__(self, residual, normalized, metadata):

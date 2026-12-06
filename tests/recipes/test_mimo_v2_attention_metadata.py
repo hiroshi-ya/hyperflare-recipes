@@ -47,14 +47,21 @@ class RecordingKernel:
 
     def __call__(self, q, **operands):
         self.invocations = (*getattr(self, "invocations", ()), operands)
+        # The prepared kernel's output: [tokens, local heads * value_dim].
+        heads, head_dim = self.arguments[0].shape[1], self.arguments[0].shape[2]
+        return torch.zeros((q.shape[0], heads * head_dim))
 
 
 class RecordingWriter:
     def __init__(self, key, value, key_cache, value_cache, slots, *, session, name):
         self.slots = slots
 
-    def __call__(self):
+    def functional(self):
+        return self
+
+    def __call__(self, key, value, slots):
         self.invocations = getattr(self, "invocations", 0) + 1
+        self.last = (key, value, slots)
 
 
 class FakeProjection:
