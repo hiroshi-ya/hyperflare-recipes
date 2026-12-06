@@ -246,6 +246,22 @@ class PreparedAttention(torch.nn.Module):
             return partial, None
         return self.reduction(partial).view_as(hidden_states), None
 
+    def functional(self, *, session):
+        """Return attention whose per-forward temporaries are invocation-local.
+
+        The window staging, retained verification KV, and cache-write slots stay
+        explicit: their lifetimes cross the staged-attention, cache-write, and
+        commit calls within one forward.
+        """
+        self.projection.functional(session=session)
+        self.output_projection.functional(session=session)
+        if self.reduction is not None:
+            self.reduction.functional(session=session)
+        self.scratch = None
+        return self
+
+    release_outputs = functional
+
     def _angles(self, metadata):
         frequencies = metadata.positions.clamp_min(0).float()[:, None] * self.inverse[None]
         angles = torch.cat((frequencies, frequencies), -1)

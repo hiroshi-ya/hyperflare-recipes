@@ -187,9 +187,12 @@ class PreparedDecoder:
             runtime=vocabulary_runtime, coordinator=coordinator, session=session, name=name + ".head")
 
     def __call__(self, metadata, *, records=None):
-        hidden = self.embedding()
+        hidden = self.embedding(token_ids=metadata.token_ids, num_rows=metadata.live_counts[:1])
         if self.vision is not None:
             self.vision.inject(metadata, hidden)
+        auxiliary = (torch.empty((hidden.shape[0], self.auxiliary.shape[1]),
+                                dtype=torch.bfloat16, device=hidden.device)
+                     if self.target_layers else None)
         normalized = None
         for index, layer in enumerate(self.layers):
             if self.fused:
@@ -205,16 +208,38 @@ class PreparedDecoder:
                 residual = hidden
                 hidden = layer.post_attention_layernorm(hidden)
                 hidden = residual + layer.mlp(hidden, metadata)
-            if index in self.target_layers:
+            if self.target_layers and index in self.target_layers:
                 column = self.target_layers.index(index) * hidden.shape[-1]
-                self.auxiliary[:, column:column + hidden.shape[-1]].copy_(hidden)
+                auxiliary[:, column:column + hidden.shape[-1]].copy_(hidden)
+        normalized = self.norm(hidden)
         if self.scoring is not None:
-            self.scoring.source.copy_(self.norm(hidden))
-            self.scoring()
-            self.scratch.hidden.copy_(self.scoring.source[metadata.sample_indices])
-        else:
-            self.scratch.hidden.copy_(self.norm(hidden[metadata.sample_indices]))
-        self.head(self.scratch.hidden)
+            # Prompt scoring consumes every normalized row per call; the sample rows
+            # select the head's input from the normalized rows like the plain path.
+            self.scoring(normalized)
+        logits = self.head(normalized[metadata.sample_indices])
+        return hidden, logits, auxiliary, records
+
+    def functional(self, *, session):
+        """Return a decoder whose temporaries are invocation-local values.
+
+        The embedding token ids, layer modules, prompt scoring, and vocabulary
+        head take their invocation inputs per call. The auxiliary tap retains its
+        declaration shape for the draft context's declaration, and per-call
+        values no longer flow through decoder-owned scratch.
+        """
+        self.embedding.functional(session=session, dynamic_inputs=True)
+        for layer in self.layers:
+            layer.self_attn.functional(session=session)
+            layer.mlp.functional(session=session)
+        # Prompt scoring functionalizes during its prepare(); the head unbinds its
+        # projection destinations here.
+        self.head.functional(session=session)
+        self.scratch = self.metadata = None
+        return self
+
+    def release_outputs(self, *, session=None):
+        """Speculative rounds call this after preparing; functionalization is idempotent."""
+        return self.functional(session=session)
 
     def commit(self, counts, records, metadata):
         for layer in self.layers:
