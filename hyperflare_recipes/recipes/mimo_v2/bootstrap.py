@@ -379,6 +379,9 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
             forwards[name] = forward
             signatures[name] = GraphSignature(kind, rows, tokens, tuple(fields), speculation_enabled=enabled,
                 packed_token_capacity=packed_tokens)
+            if progress is not None:
+                progress(f"catalog {name}: reserved={torch.cuda.memory_reserved(device) >> 20} MiB, "
+                         f"allocated={torch.cuda.memory_allocated(device) >> 20} MiB")
             stage.update(advance=1)
 
         forward_inputs = (*inputs.buffers(), "sampling_grammar_mask")
