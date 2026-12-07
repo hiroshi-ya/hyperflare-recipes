@@ -196,9 +196,12 @@ class PreparedAttention(torch.nn.Module):
                         self.key_cache, self.value_cache, scratch.slots[:rows],
                         session=session, name=name + ".commit").functional()
                 self.staged_key, self.staged_value = key, value
-                # Declaration example for the windowed page table: one arange row
-                # index per staged page, grouped by request.
+                # Declaration example for the windowed page table: one staged
+                # page per column, grouped by request. Verification slices each
+                # request's window plus its draft width; prefill stages one
+                # request's whole window.
                 if scratch.pages is not None:
+                    staging_pages = key.shape[0] // rows
                     pages = scratch.pages[:rows * staging_pages].view(rows, staging_pages)
                 window = geometry.window - 1
             else:
