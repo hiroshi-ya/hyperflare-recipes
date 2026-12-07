@@ -91,6 +91,23 @@ class PreparedFeedForward(torch.nn.Module):
                                             coordinator=coordinator, session=session, name=name + ".reduce").functional(session=session)
                           if reduce_output else None)
 
+    def functional(self, *, session):
+        """Return a feed-forward whose temporaries are invocation-local values.
+
+        The members functionalize during construction; this call keeps the
+        decoder's lifecycle uniform and stays idempotent for layers whose
+        members were already unbound.
+        """
+        if self.dense is not None:
+            self.dense.functional(session=session)
+        else:
+            self.router_projection.functional(session=session)
+            self.router.functional(session=session)
+            self.experts.functional(session=session)
+        if self.reduction is not None:
+            self.reduction.functional(session=session)
+        return self
+
     def forward(self, hidden_states, metadata):
         if self.dense is not None:
             output = self.dense(hidden_states)

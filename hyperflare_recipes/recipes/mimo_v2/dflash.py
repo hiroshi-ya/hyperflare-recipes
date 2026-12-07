@@ -219,6 +219,12 @@ class DraftMLP(torch.nn.Module):
         self.reduce = PreparedAllReduce(s.output, scratch.output, runtime=runtime, coordinator=coordinator,
                                        session=session, name=name + ".reduce")
 
+    def functional(self, *, session):
+        """Return a draft MLP whose temporaries are invocation-local values."""
+        self.mlp.functional(session=session)
+        self.reduce.functional(session=session)
+        return self
+
     def forward(self, hidden_states):
         return self.reduce(self.mlp(hidden_states))
 
