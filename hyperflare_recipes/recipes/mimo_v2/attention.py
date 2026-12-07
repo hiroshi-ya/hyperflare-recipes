@@ -69,9 +69,11 @@ class AttentionScratch:
         # width is the prepared staging page count; full layers pass the request's
         # own per-call table, so no pages example exists there.
         rows = max(requests, 1)
-        widest_pages = max((rows * ((max(a.window, 0) + config.dflash.block_size + PAGE_TOKENS - 1)
-                          // PAGE_TOKENS) if hasattr(config, "dflash") else 0,
-                           (tokens + max(window, 0) + PAGE_TOKENS - 1) // PAGE_TOKENS), default=0)
+        # Verification packs at most eight draft tokens per request (the config
+        # validates block_size <= 8), so the widest windowed page table covers
+        # that width's staged pages.
+        widest_pages = max((tokens + max(window, 0) + PAGE_TOKENS - 1) // PAGE_TOKENS,
+                           rows * ((max(window, 0) + 8 + PAGE_TOKENS - 1) // PAGE_TOKENS))
         return cls(zeros(pages, PAGE_TOKENS, kv_heads, geometry.key_dim, dtype=torch.float8_e4m3fn),
                    zeros(pages, PAGE_TOKENS, kv_heads, geometry.value_dim, dtype=torch.float8_e4m3fn),
                    projected,
@@ -194,11 +196,15 @@ class PreparedAttention(torch.nn.Module):
                         self.key_cache, self.value_cache, scratch.slots[:rows],
                         session=session, name=name + ".commit").functional()
                 self.staged_key, self.staged_value = key, value
-                pages = scratch.pages[:rows].view(rows, -1) if scratch.pages is not None else None
+                # Declaration example for the windowed page table: one arange row
+                # index per staged page, grouped by request.
+                if scratch.pages is not None:
+                    pages = scratch.pages[:rows * staging_pages].view(rows, staging_pages)
                 window = geometry.window - 1
             else:
                 key, value = self.key_cache, self.value_cache
-                pages = scratch.pages[:metadata.lengths.numel()] if scratch.pages is not None else None
+                if scratch.pages is not None:
+                    pages = scratch.pages[:metadata.lengths.numel()].view(metadata.lengths.numel(), 1)
         else:
             key, value = self.key_cache, self.value_cache
             # The kernel's declaration binds one page table's shape; every forward
@@ -284,12 +290,17 @@ class PreparedAttention(torch.nn.Module):
             stage_window(self.key_cache, key, s.window_key, row, start, length)
             stage_window(self.value_cache, value, s.window_value, row, start, length)
             lengths.copy_(m.starts.clamp(max=a.window).int() + m.lengths)
-            pages, query_start_loc = s.pages[:m.lengths.numel()].view(m.lengths.numel(), -1), m.query_start_loc
+            count = s.window_key.shape[0]
+            pages = torch.arange(count, dtype=torch.int32, device=device).view(1, -1)
+            query_start_loc = m.query_start_loc
         else:
             stage_windows(self.key_cache, key, s.window_key, m)
             stage_windows(self.value_cache, value, s.window_value, m)
             lengths.copy_(m.starts.clamp(max=a.window).int() + m.lengths)
-            pages, query_start_loc = s.pages[:m.lengths.numel()].view(m.lengths.numel(), -1), m.query_start_loc
+            rows = m.lengths.numel()
+            staging = s.window_key.shape[0] // rows
+            pages = torch.arange(rows * staging, dtype=torch.int32, device=device).view(rows, staging)
+            query_start_loc = m.query_start_loc
             # Verification records this layer's projected rows so accepting a
             # prefix can write them into the request's circular history.
             record = (key, value)
