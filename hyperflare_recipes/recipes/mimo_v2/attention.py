@@ -161,10 +161,16 @@ class PreparedAttention(torch.nn.Module):
             pages = metadata.page_table
         self.writer = None
         if geometry.window < 0 or mode == "decode":
-            # The staged rows and their cache-write slots are per-call operands; the
-            # writer retains only its cache bindings and prepared plan.
-            self.writer = PreparedPagedKVWriter(key, value, key, value, self.slots,
-                                                  session=session, name=name + ".cache_write").functional()
+            # Declaration examples carry the projected rows' geometry: one row per
+            # token with the layer's local KV heads and head dimensions. The staged
+            # rows and their cache-write slots are per-call operands; the writer
+            # retains only its cache bindings and prepared plan.
+            staged_key = torch.zeros((self.tokens, self.kv_heads, geometry.key_dim),
+                                     dtype=torch.float8_e4m3fn, device=source.device)
+            staged_value = torch.zeros((self.tokens, self.kv_heads, geometry.value_dim),
+                                       dtype=torch.float8_e4m3fn, device=source.device)
+            self.writer = PreparedPagedKVWriter(staged_key, staged_value, self.key_cache, self.value_cache,
+                                                self.slots, session=session, name=name + ".cache_write").functional()
         if geometry.window > 0:
             tuning_page_count = (key.shape[0] if mode in ("prefill", "verify") else
                                  int(pool.memory_capacity[0].item()))
