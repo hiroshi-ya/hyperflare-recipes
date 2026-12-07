@@ -178,6 +178,15 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
     validate_max_position_embeddings(manifest.metadata_path, config.context, recipe="MiMo")
     with core_storage.transient():
         weights = ModelWeights.load(manifest, device, shard=shard, progress=progress, dflash=config.dflash)
+        if torch.cuda.get_device_properties(device).is_integrated:
+            from ignition.preparation.host_memory import release_page_cache
+
+            # Unified memory counts cached checkpoint pages against the GPU; drop them after
+            # loading so tuning's free-memory accounting sees the checkpoint's supply again.
+            paths = manifest.shard_paths
+            if config.dflash:
+                paths += inspect_indexed_checkpoint(manifest.snapshot / "dflash").shard_paths
+            release_page_cache(paths)
     release_unused()
     sequence = torch.zeros(1, dtype=torch.int64, device=device)
     with phase(progress, "Allocate model state and collectives"):
