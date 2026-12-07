@@ -47,9 +47,9 @@ class RecordingKernel:
 
     def __call__(self, q, **operands):
         self.invocations = (*getattr(self, "invocations", ()), operands)
-        # The prepared kernel's output: [tokens, local heads * value_dim].
+        # The prepared kernel's output: [tokens, local heads, value_dim].
         heads, head_dim = self.arguments[0].shape[1], self.arguments[0].shape[2]
-        return torch.zeros((q.shape[0], heads * head_dim))
+        return torch.zeros((q.shape[0], heads, head_dim))
 
 
 class RecordingWriter:
@@ -159,8 +159,9 @@ def test_forward_rewrites_slots_and_lengths_from_the_call_metadata(attention):
     columns = (m.positions.clamp_min(0) // 128).clamp(max=m.token_page_table.shape[1] - 1)
     expected = torch.where(m.positions >= 0,
         m.token_page_table[rows, columns].long() * 128 + m.positions.remainder(128), -1)
-    assert torch.equal(attention.slots, expected)
-    assert torch.equal(attention.lengths, (m.starts + m.lengths).int())
+    slots, lengths = attention.writer.last[2], attention.attention.invocations[0]["cache_seqlens"]
+    assert torch.equal(slots, expected)
+    assert torch.equal(lengths, (m.starts + m.lengths).int())
 
 
 def test_commit_computes_slots_from_per_call_metadata(monkeypatch):
@@ -204,5 +205,5 @@ def test_commit_computes_slots_from_per_call_metadata(monkeypatch):
     window = c.attention(1).window
     expected = torch.where((m.positions >= 0) & (offset < counts[m.requests]),
         m.state_rows[m.requests] * window + m.positions.remainder(window), -1)
-    assert torch.equal(layer.slots, expected)
+    assert torch.equal(layer.commit_writer.last[2], expected)
     assert layer.commit_writer.invocations == 1

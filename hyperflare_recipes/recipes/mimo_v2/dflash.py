@@ -10,6 +10,7 @@ from functools import partial
 import torch
 from transformers.models.qwen3.modeling_qwen3 import Qwen3DecoderLayer, Qwen3RMSNorm
 
+from ignition.preparation.persistent import persistent_empty, persistent_zeros
 from hyperflare_recipes.components.collectives import PreparedAllGather, PreparedAllReduce
 from hyperflare_recipes.components.embedding import PreparedEmbedding
 from hyperflare_recipes.components.linear import UnquantizedProjection
@@ -122,8 +123,10 @@ class DraftScratch:
         heads, kv_heads = a.local(shard)
         rows = tokens // config.block_size
         pages = rows * ((a.window + config.block_size + 127) // 128)
+        # The draft scratch backs captured graphs, so its storage outlives the
+        # preparation transient pool and must be persistent-backed.
         def zeros(*shape, dtype=torch.bfloat16):
-            return torch.zeros(shape, dtype=dtype, device=device)
+            return persistent_zeros(shape, dtype, device)
         hidden = c["hidden_size"]
         return cls(zeros(tokens, hidden), zeros(tokens, heads * a.key_dim + kv_heads * (a.key_dim + a.value_dim)),
             zeros(tokens, heads, a.key_dim), zeros(tokens, kv_heads, a.key_dim), zeros(tokens, kv_heads, a.value_dim),
@@ -312,8 +315,13 @@ class SpeculativePreparation:
         self.markov_runtime = None
         self.forwards = DraftForwards(PreparedDecoder,
             partial(PreparedContext, runtime=context_runtime, coordinator=coordinator))
-        self.rng = SpeculativeRngState.allocate(pool.backing.device, capacity=requests.capacity)
-        self.generation, self.offset = torch.zeros_like(requests.generation), torch.zeros_like(requests.generation)
+        # The speculative state backs captured graphs across the transient pool
+        # exit, so its device tensors are persistent-backed.
+        self.rng = SpeculativeRngState(
+            persistent_zeros((requests.capacity,), torch.int64, pool.backing.device),
+            persistent_zeros((requests.capacity,), torch.int64, pool.backing.device))
+        self.generation = persistent_zeros(requests.generation.shape, torch.int64, pool.backing.device)
+        self.offset = persistent_zeros(requests.generation.shape, torch.int64, pool.backing.device)
         self.block_size, self.logit_offset = weights.config.draft.block_size, 1
         self.draft_scratch = DraftScratch.allocate(weights.config.draft, weights.shard,
             requests.capacity * self.block_size, pool.backing.device)

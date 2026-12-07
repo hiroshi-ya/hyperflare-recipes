@@ -43,6 +43,7 @@ from hyperflare_recipes.components.image_specs import MIMO_V2_IMAGE_SPEC
 from hyperflare_recipes.components.frontend_assets import verified_file_asset
 from ignition.preparation.frontend import prepare_frontend
 from ignition.preparation.model import PreparedModel
+from ignition.preparation.persistent import persistent_zeros
 from ignition.preparation.rank_group import minimum_across_ranks
 from ignition.preparation.scratch import GraphBufferPool, ScratchArena
 from ignition.preparation.tuning import RecordedPreparationSession, with_autotune_effort
@@ -217,7 +218,7 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
             release_page_cache(paths)
     release_unused()
     report_memory("after weights")
-    sequence = torch.zeros(1, dtype=torch.int64, device=device)
+    sequence = persistent_zeros((1,), torch.int64, device)
     with phase(progress, "Allocate model state and collectives"):
         layout = continuation_layout(weights.config, shard, dflash=config.dflash)
         snapshots = layout.snapshot_capacity(config.snapshot_budget_bytes)
@@ -244,7 +245,7 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
         inputs = BatchInputs.allocate(config.prefill_chunk_size, blocks, device, capacity=slots)
         admission = AdmissionBuffers.allocate(device, vocab_size=152576, capacity=slots)
         commands = StateCommands.allocate(device, capacity=slots)
-        frame = torch.zeros(1, dtype=torch.int32, device=device)
+        frame = persistent_zeros((1,), torch.int32, device)
         completion = CompletionOutputs.allocate((2, slots, VECTOR_TOKENS_FIELD + config.completion_token_capacity), device=device)
         coordinator = CollectivePreparation(group)
         ipc = core_storage.peer_storage
@@ -534,6 +535,11 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
                         (*fields, "page_tables", *commands.buffers()),
                         enabled=enabled,
                     )
+    # Construction-only references keep their tensors active in the transient
+    # pool, whose exit after tuning rejects pinned allocations; the capture
+    # reads forwards and signatures only.
+    scratch.clear()
+    metadata.clear()
     if progress is not None:
         progress(
             f"before tuning: {torch.cuda.memory_allocated(device) >> 20} MiB allocated, "

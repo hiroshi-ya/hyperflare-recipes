@@ -31,15 +31,21 @@ class BatchInputs:
     def allocate(cls, tokens, blocks, device, *, capacity=4):
         if any(type(value) is not int or value <= 0 for value in (tokens, blocks)):
             raise ValueError("MiMo upload capacities require positive token and page counts")
+        # Graph inputs survive the preparation transient pool into capture and
+        # serving, so their storage is persistent-backed.
+        from ignition.preparation.persistent import persistent_zeros
+
+        def zeros(shape, dtype=torch.int32):
+            return persistent_zeros(shape, dtype, device)
         return cls(
-            torch.zeros((capacity, 8), dtype=torch.int64, device=device),
+            zeros((capacity, 8), torch.int64),
             torch.full((capacity,), -1, dtype=torch.int32, device=device),
-            torch.zeros(capacity, dtype=torch.int64, device=device),
-            torch.zeros(1, dtype=torch.int32, device=device),
-            torch.zeros(capacity, dtype=torch.int32, device=device),
-            torch.zeros(tokens, dtype=torch.int64, device=device),
+            zeros(capacity, torch.int64),
+            zeros(1, torch.int32),
+            zeros(capacity, torch.int32),
+            zeros(tokens, torch.int64),
             torch.full((capacity, blocks), -1, dtype=torch.int32, device=device),
-            torch.zeros(capacity, dtype=torch.int32, device=device),
+            zeros(capacity, torch.int32),
         )
 
     def buffers(self):
