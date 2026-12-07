@@ -172,6 +172,20 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
     shard = TensorParallelShard(rank, len(config.devices))
     device = torch.device("cuda", config.devices[rank])
     torch.cuda.set_device(device)
+
+    def report_memory(stage):
+        """Report device free, torch allocation, and process RSS at a milestone.
+
+        Integrated-GPU tuning sizes its scratch limit from free device memory;
+        a shortfall between stages identifies which preparation step retains it.
+        """
+        if progress is None:
+            return
+        rss = int(Path("/proc/self/statm").read_text().split()[1]) * 4096 if Path("/proc/self/statm").is_file() else 0
+        progress(f"{stage}: free={torch.cuda.mem_get_info(device)[0] >> 20} MiB, "
+                 f"allocated={torch.cuda.memory_allocated(device) >> 20} MiB, "
+                 f"reserved={torch.cuda.memory_reserved(device) >> 20} MiB, rss={rss >> 20} MiB")
+
     with phase(progress, "Inspect checkpoint"):
         manifest = inspect_indexed_checkpoint(snapshot)
     from hyperflare_recipes.components.model import validate_max_position_embeddings
@@ -188,6 +202,7 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
                 paths += inspect_indexed_checkpoint(manifest.snapshot / "dflash").shard_paths
             release_page_cache(paths)
     release_unused()
+    report_memory("after weights")
     sequence = torch.zeros(1, dtype=torch.int64, device=device)
     with phase(progress, "Allocate model state and collectives"):
         layout = continuation_layout(weights.config, shard, dflash=config.dflash)
@@ -333,6 +348,7 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
     scoring = PromptScoring.allocate(config, device, buffers, frame=frame, group=group,
         ipc=core_storage.peer_storage, runtime=collective, coordinator=coordinator)
     del manifest
+    report_memory("after model state")
     modes = serving_modes(config.dflash, config.mtp_only)
     count = (
         len(modes) * (prefill_graph_count(config.prefill_capacities, scoring) + 4 * len(config.batch_capacities))
