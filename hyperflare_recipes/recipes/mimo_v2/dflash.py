@@ -165,7 +165,7 @@ class DraftAttention(torch.nn.Module):
         self.window = a.window
         query = torch.empty((scratch.embedding.shape[0], self.heads, self.key_dim),
                             dtype=torch.bfloat16, device=scratch.embedding.device)
-        attended = torch.empty((scratch.embedding.shape[0], self.heads * self.value_dim),
+        attended = torch.empty((scratch.embedding.shape[0], self.heads, self.value_dim),
                                dtype=torch.bfloat16, device=scratch.embedding.device)
         self.attention = PreparedPagedAttention(query, self.staged_key, self.staged_value, self.pages, self.lengths,
             metadata.query_start_loc, attended, sink=weights.sink, mode="verify", width=config.block_size,
@@ -173,8 +173,9 @@ class DraftAttention(torch.nn.Module):
         # Query offsets are per-call request metadata; the kernel keeps its
         # declaration shape bindings.
         self.attention = self.attention.functional(session=session, cu_seqlens_q=None)
-        partial = torch.empty_like(attended)
-        self.output = UnquantizedProjection(attended, weights.output, partial,
+        partial = torch.empty((scratch.embedding.shape[0], self.heads * self.value_dim),
+                              dtype=torch.bfloat16, device=scratch.embedding.device)
+        self.output = UnquantizedProjection(attended.flatten(1), weights.output, partial,
                                             session=session, name=name + ".output").functional(session=session)
         self.output_width = partial.shape[-1]
         self.reduced = torch.empty_like(partial)
