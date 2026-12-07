@@ -62,11 +62,13 @@ class PreparedContext:
                 pool.reserved_region(f"draft{index}.value"), self.slots, session=session, name=f"{name}.{index}.write").functional()
             self.stages.append((norm, writer))
 
-    def functional(self, *, session):
+    def functional(self, *, session=None):
         """Return a context whose projected rows are invocation-local values.
 
         The cache-write slots stay explicit: they carry the draft window writes
-        into the pool's reserved rows for the same invocation.
+        into the pool's reserved rows for the same invocation. The generation
+        and speculative rounds functionalize the context without a session;
+        the members unbind their outputs without one.
         """
         self.project.functional(session=session)
         self.gather.functional(session=session)
