@@ -178,13 +178,27 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
 
         Integrated-GPU tuning sizes its scratch limit from free device memory;
         a shortfall between stages identifies which preparation step retains it.
+        Core-backed physical storage (weights, KV pages, collectives) is mapped
+        outside torch's allocator, so the report attributes it by owner: the
+        persistent weight arena, the dynamic cache regions, and every retained
+        preparation pool.
         """
         if progress is None:
             return
         rss = int(Path("/proc/self/statm").read_text().split()[1]) * 4096 if Path("/proc/self/statm").is_file() else 0
+        persistent = sum(region.nbytes for region in core_storage.persistent_regions)
+        dynamic = sum(region.nbytes for region in core_storage.dynamic_regions)
+        pools = {}
+        for segment in torch.cuda.memory_snapshot(include_traces=False):
+            if segment["device"] != device.index:
+                continue
+            pool_id = tuple(segment["segment_pool_id"])
+            pools[pool_id] = pools.get(pool_id, 0) + segment["total_size"]
+        detail = ", ".join(f"pool{id_}={size >> 20} MiB" for id_, size in pools.items())
         progress(f"{stage}: free={torch.cuda.mem_get_info(device)[0] >> 20} MiB, "
                  f"allocated={torch.cuda.memory_allocated(device) >> 20} MiB, "
-                 f"reserved={torch.cuda.memory_reserved(device) >> 20} MiB, rss={rss >> 20} MiB")
+                 f"reserved={torch.cuda.memory_reserved(device) >> 20} MiB, rss={rss >> 20} MiB, "
+                 f"weights_persistent={persistent >> 20} MiB, cache_dynamic={dynamic >> 20} MiB{detail}")
 
     with phase(progress, "Inspect checkpoint"):
         manifest = inspect_indexed_checkpoint(snapshot)
