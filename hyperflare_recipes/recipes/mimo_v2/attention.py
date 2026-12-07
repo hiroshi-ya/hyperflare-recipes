@@ -334,13 +334,14 @@ class PreparedAttention(torch.nn.Module):
 
         The window staging, retained verification KV, and cache-write slots stay
         explicit: their lifetimes cross the staged-attention, cache-write, and
-        commit calls within one forward.
+        commit calls within one forward. The scratch reference stays bound — the
+        forward reads the shared window staging from it — and only the
+        projections' outputs unbind to invocation-local values.
         """
         self.projection.functional(session=session)
         self.output_projection.functional(session=session)
         if self.reduction is not None:
             self.reduction.functional(session=session)
-        self.scratch = None
         return self
 
     release_outputs = functional
