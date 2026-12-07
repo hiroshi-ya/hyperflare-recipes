@@ -64,7 +64,7 @@ class AttentionScratch:
                    zeros(pages, PAGE_TOKENS, kv_heads, geometry.value_dim, dtype=torch.float8_e4m3fn),
                    projected,
                    zeros(tokens, heads, geometry.key_dim),
-                   zeros(tokens, heads * geometry.value_dim),
+                   zeros(tokens, heads, geometry.value_dim),
                    zeros(tokens, config.text["hidden_size"]),
                    zeros(tokens, config.text["hidden_size"]),
                    zeros(tokens, kv_heads, geometry.key_dim, dtype=torch.float8_e4m3fn),
@@ -143,7 +143,7 @@ class PreparedAttention(torch.nn.Module):
         local = self.geometry.local(shard)
         self.projection = BlockFP8Projection(source, weights.qkv, session=session, name=name + ".qkv")
         projected = scratch.projected[kind][:self.tokens]
-        attended = scratch.kernel_output[:self.tokens, :local[0] * self.geometry.value_dim]
+        attended = scratch.kernel_output[:self.tokens, :local[0]]
         partial = scratch.partial[:self.tokens]
         if isinstance(weights.output, BlockFP8Weight):
             self.output_projection = BlockFP8Projection(attended, weights.output, partial,
@@ -208,7 +208,7 @@ class PreparedAttention(torch.nn.Module):
         else:
             tuning_page_count = int(pool.memory_capacity[1].item())
         query = scratch.query[:self.tokens, :local[0]]
-        kernel_output = scratch.kernel_output[:self.tokens, :local[0] * geometry.value_dim]
+        kernel_output = scratch.kernel_output[:self.tokens, :local[0]]
         self.attention = PreparedPagedAttention(query, key, value, pages, self.lengths,
             metadata.query_start_loc, kernel_output, sink=weights.sink, mode=mode, window=window,
             tuning_page_count=tuning_page_count,
