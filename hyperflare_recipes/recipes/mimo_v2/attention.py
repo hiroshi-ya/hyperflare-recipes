@@ -143,13 +143,13 @@ class PreparedAttention(torch.nn.Module):
         local = self.geometry.local(shard)
         self.projection = BlockFP8Projection(source, weights.qkv, session=session, name=name + ".qkv")
         projected = scratch.projected[kind][:self.tokens]
-        attended = scratch.kernel_output[:self.tokens, :local[0]]
+        attended = scratch.kernel_output[:self.tokens]
         partial = scratch.partial[:self.tokens]
         if isinstance(weights.output, BlockFP8Weight):
-            self.output_projection = BlockFP8Projection(attended, weights.output, partial,
+            self.output_projection = BlockFP8Projection(attended.flatten(1), weights.output, partial,
                                                         session=session, name=name + ".output")
         else:
-            self.output_projection = UnquantizedProjection(attended, weights.output, partial,
+            self.output_projection = UnquantizedProjection(attended.flatten(1), weights.output, partial,
                                                            session=session, name=name + ".output")
         reduced = scratch.reduced[:self.tokens]
         self.reduction = (PreparedAllReduce(partial, reduced, runtime=runtime,
@@ -208,7 +208,7 @@ class PreparedAttention(torch.nn.Module):
         else:
             tuning_page_count = int(pool.memory_capacity[1].item())
         query = scratch.query[:self.tokens, :local[0]]
-        kernel_output = scratch.kernel_output[:self.tokens, :local[0]]
+        kernel_output = scratch.kernel_output[:self.tokens]
         self.attention = PreparedPagedAttention(query, key, value, pages, self.lengths,
             metadata.query_start_loc, kernel_output, sink=weights.sink, mode=mode, window=window,
             tuning_page_count=tuning_page_count,
