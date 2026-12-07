@@ -266,8 +266,10 @@ class PreparedDecoder:
         return self.functional(session=session)
 
     def commit(self, counts, records, metadata):
-        for layer in self.layers:
-            layer.self_attn.commit(counts, records, metadata)
+        # Each layer committed its own projected rows during verification; the
+        # records arrive in layer order and each layer writes its own pair.
+        for layer, record in zip(self.layers, records):
+            layer.self_attn.commit(counts, record, metadata)
 
     def scratch_tensors(self):
         return (self.auxiliary, *(layer.self_attn.scratch_tensors() for layer in self.layers))

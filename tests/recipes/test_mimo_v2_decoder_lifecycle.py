@@ -197,14 +197,15 @@ def test_functional_drops_decoder_state_and_releases_layers(monkeypatch):
 
 
 def test_commit_fans_out_to_every_layer(monkeypatch):
-    """Speculative commits reach each layer's attention with the invocation values."""
+    """Speculative commits reach each layer's attention with its own record."""
     d = decoder(monkeypatch)
     counts = torch.tensor((2, 4))
     metadata = DecoderMetadata.allocate(8, 2, 4, "cpu")
-    d.commit(counts, "records", metadata)
-    for layer in d.layers:
+    records = tuple(f"record{index}" for index in range(len(d.layers)))
+    d.commit(counts, records, metadata)
+    for index, layer in enumerate(d.layers):
         layer_counts, layer_records, layer_metadata = layer.self_attn.commits[-1]
-        assert layer_counts is counts and layer_records == "records" and layer_metadata is metadata
+        assert layer_counts is counts and layer_records == f"record{index}" and layer_metadata is metadata
 
 
 def test_verify_decoder_returns_per_layer_records(monkeypatch):
