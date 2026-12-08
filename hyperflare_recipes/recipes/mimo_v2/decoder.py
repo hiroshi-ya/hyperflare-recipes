@@ -244,9 +244,11 @@ class PreparedDecoder:
         # decode, one per verification slot for packed rounds). The speculative
         # round groups them by request and the generation maps them to request
         # state rows, so the sample-row layout is the shared output contract.
-        self.scratch.hidden.copy_(normalized[metadata.sample_indices])
-        logits = self.head(self.scratch.hidden)
-        return self.scratch.hidden, logits, auxiliary, verification
+        # The gather is call-local: functionalization unbinds decoder scratch
+        # before capture, so every call output is an invocation-local value.
+        sampled = normalized[metadata.sample_indices]
+        logits = self.head(sampled)
+        return sampled, logits, auxiliary, verification
 
     def functional(self, *, session):
         """Return a decoder whose temporaries are invocation-local values.
