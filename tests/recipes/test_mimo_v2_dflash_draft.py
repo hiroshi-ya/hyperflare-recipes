@@ -109,13 +109,13 @@ def draft(*, layers=2, tokens=8, block_size=4, noise_token=77):
     return prepared, weights
 
 
-def test_draft_returns_hidden_and_logits_from_the_invocation():
-    """The speculative round unpacks the draft's call result as (hidden, logits)."""
+def test_draft_returns_logits_and_no_selector_features_from_the_invocation():
+    """The speculative round unpacks the draft's call result as (logits, features)."""
     prepared, _ = draft()
     metadata = DecoderMetadata.allocate(8, 2, 4, "cpu", samples=8)
     metadata.sample_indices.copy_(torch.tensor((0, 1, 2, 3, 4, 5, 6, 7)))
-    hidden, logits = prepared(metadata)
-    assert hidden.shape == (8, 8) and logits.shape == (8, 16)
+    logits, features = prepared(metadata)
+    assert logits.shape == (8, 16) and features is None
     # The embedding consumed the invocation's token ids and live count.
     token_ids, num_rows = prepared.embedding.calls[-1]
     assert token_ids is metadata.token_ids and num_rows.item() == metadata.live_counts[0].item()
@@ -127,11 +127,14 @@ def test_draft_masks_noise_tokens_with_the_checkpoint_embedding():
     metadata = DecoderMetadata.allocate(8, 2, 4, "cpu", samples=8)
     metadata.token_ids.copy_(torch.tensor((1, 2, 77, 4, 5, 6, 7, 8)))
     metadata.sample_indices.copy_(torch.arange(8))
-    hidden, _ = prepared(metadata)
-    # The mask row (78) accumulates the same layer additions as the lookup rows
-    # (30) starting from the mask embedding (3) instead of the looked-up rows (0),
-    # so the mask selects the checkpoint embedding for its token position.
-    assert torch.equal(hidden[:, 0], torch.where(metadata.token_ids == 77, torch.full((8,), 78.), torch.full((8,), 30.)))
+    prepared(metadata)
+    # The sampled rows cover every token row (identity sample indices), and the
+    # head's input is the normalized hidden. The mask row (78) accumulates the
+    # same layer additions as the lookup rows (30) starting from the mask
+    # embedding (3) instead of the looked-up rows (0), and the draft norm adds
+    # one, so the head sees 79 for the mask position and 31 elsewhere.
+    sampled = prepared.head.calls[-1]
+    assert torch.equal(sampled[:, 0], torch.where(metadata.token_ids == 77, torch.full((8,), 79.), torch.full((8,), 31.)))
 
 
 def test_draft_layers_receive_the_invocation_metadata():

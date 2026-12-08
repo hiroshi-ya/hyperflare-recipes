@@ -148,13 +148,15 @@ def decoder(monkeypatch, *, target_layers=()):
 
 
 def test_decoder_returns_outputs_and_consume_per_call_metadata(monkeypatch):
-    """The decoder call returns hidden, logits, auxiliary, and records."""
+    """The decoder call returns sampled hidden rows, logits, auxiliary, and records."""
     d = decoder(monkeypatch)
     first, second = DecoderMetadata.allocate(8, 2, 4, "cpu"), DecoderMetadata.allocate(8, 2, 4, "cpu")
     first.sample_indices.copy_(torch.tensor((0, 3)))
     second.sample_indices.copy_(torch.tensor((1, 6)))
     hidden, logits, auxiliary, records = d(first)
-    assert hidden.shape == (8, 8) and logits.shape == (2, 4)
+    # The returned hidden holds the sampled rows (one per sample index), the
+    # layout the speculative round groups and the generation maps to requests.
+    assert hidden.shape == (2, 8) and logits.shape == (2, 4)
     assert auxiliary is None and records is None
     hidden, logits, auxiliary, records = d(second)
     assert d.embedding.calls[-1][0].data_ptr() == second.token_ids.data_ptr()

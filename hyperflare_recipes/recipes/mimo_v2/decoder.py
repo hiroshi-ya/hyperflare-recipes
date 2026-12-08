@@ -237,11 +237,16 @@ class PreparedDecoder:
                 auxiliary[:, column:column + hidden.shape[-1]].copy_(hidden)
         normalized = self.norm(hidden)
         if self.scoring is not None:
-            # Prompt scoring consumes every normalized row per call; the sample rows
-            # select the head's input from the normalized rows like the plain path.
+            # Prompt scoring consumes every normalized row per call.
             self.scoring(normalized)
-        logits = self.head(normalized[metadata.sample_indices])
-        return hidden, logits, auxiliary, verification
+        # The returned hidden and the vocabulary head's input are the sampled
+        # rows: one row per logical sample (one for prefill, one per request for
+        # decode, one per verification slot for packed rounds). The speculative
+        # round groups them by request and the generation maps them to request
+        # state rows, so the sample-row layout is the shared output contract.
+        self.scratch.hidden.copy_(normalized[metadata.sample_indices])
+        logits = self.head(self.scratch.hidden)
+        return self.scratch.hidden, logits, auxiliary, verification
 
     def functional(self, *, session):
         """Return a decoder whose temporaries are invocation-local values.

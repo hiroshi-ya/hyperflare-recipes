@@ -90,7 +90,7 @@ class FakeDecoder:
 
     def __call__(self, metadata):
         self.calls.append(metadata)
-        return torch.ones_like(self.pool.last_hidden[: metadata.token_ids.shape[0]]), \
+        return torch.ones_like(self.pool.last_hidden[: metadata.sample_indices.numel()]), \
             torch.zeros((metadata.sample_indices.numel(), 8)), self.auxiliary, None
 
 

@@ -289,8 +289,11 @@ class PreparedDraft:
             residual = hidden
             hidden = layer.post_attention_layernorm(hidden)
             hidden = residual + layer.mlp(hidden)
+        # The speculative round unpacks the draft's call result as
+        # (proposal logits, selector features) and reads one logits column slice
+        # per draft position; the MiMo draft has no proposal selector.
         logits = self.head(self.norm(hidden[metadata.sample_indices]))
-        return hidden, logits
+        return logits, None
 
 
 @dataclass(frozen=True)
