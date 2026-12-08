@@ -243,6 +243,13 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
         )
         requests = DeviceRequestState.allocate(device, vocab_size=152576, capacity=slots)
         inputs = BatchInputs.allocate(config.prefill_chunk_size, blocks, device, capacity=slots)
+        if config.dflash:
+            # The speculative round's capture example packs every request at its
+            # verification width: the round's post-verification view groups the
+            # hidden rows by request and width, so the example limits must cover
+            # the full width for every row. Serving overwrites these buffers
+            # per request.
+            inputs.query_lengths.fill_(max(config.speculative_widths, default=1))
         admission = AdmissionBuffers.allocate(device, vocab_size=152576, capacity=slots)
         commands = StateCommands.allocate(device, capacity=slots)
         frame = persistent_zeros((1,), torch.int32, device)
