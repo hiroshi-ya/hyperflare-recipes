@@ -4,7 +4,7 @@
 
 """Rank-local packed request metadata for MiMo text and draft forwards."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import torch
 
@@ -30,7 +30,9 @@ class DecoderMetadata:
     MiMo rotates global-attention layers at the token index and derives sliding
     positions from `positions` directly, so `rotary_positions` stays absent for
     every MiMo forward; the field exists so packed verification spans carry the
-    same layout regardless of source.
+    same layout regardless of source. `steering_scale` stays absent too: the
+    recipe declares no per-request steering, and the optional field keeps the
+    packed layout matched to the shared metadata a decoder may consume.
     """
 
     token_ids: torch.Tensor
@@ -46,6 +48,7 @@ class DecoderMetadata:
     live_counts: torch.Tensor
     max_query_tokens: int
     rotary_positions: torch.Tensor | None = None
+    steering_scale: torch.Tensor | None = field(default=None, kw_only=True)
 
     @classmethod
     def allocate(cls, tokens, rows, blocks, device, *, samples=None, buffers=None, max_query_tokens=None):
