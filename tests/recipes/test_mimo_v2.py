@@ -135,5 +135,10 @@ def test_attention_scratch_views_narrower_kv_layers_over_the_widest_allocation()
 def test_attention_scratch_requires_shared_kv_geometry():
     c = flash_config()
     text = dict(c.text, swa_v_head_dim=64)
-    with pytest.raises(ValueError, match="matching key and value dimensions"):
+    with pytest.raises(ValueError, match="matching query head counts and head dimensions"):
+        AttentionScratch.allocate(ModelConfig.from_dict(text, checkpoint_ranks=4), TensorParallelShard(0, 2), 4, "cpu")
+    # A differing global/SWA query head count would silently truncate the shared
+    # query and kernel-output examples, so allocation rejects it too.
+    text = dict(c.text, swa_num_attention_heads=32)
+    with pytest.raises(ValueError, match="matching query head counts and head dimensions"):
         AttentionScratch.allocate(ModelConfig.from_dict(text, checkpoint_ranks=4), TensorParallelShard(0, 2), 4, "cpu")

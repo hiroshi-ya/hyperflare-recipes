@@ -47,8 +47,8 @@ class AttentionScratch:
         holds one copy of each shape instead of one per layer per graph.
         """
         geometries = [config.attention(i) for i in range(config.layers)]
-        if len({(a.key_dim, a.value_dim) for a in geometries}) != 1:
-            raise ValueError("MiMo attention scratch requires matching key and value dimensions")
+        if len({(a.heads, a.key_dim, a.value_dim) for a in geometries}) != 1:
+            raise ValueError("MiMo attention scratch requires matching query head counts and head dimensions")
         geometry = geometries[0]
         kv_heads = max(a.local(shard)[1] for a in geometries)
         heads = geometry.local(shard)[0]
@@ -66,9 +66,13 @@ class AttentionScratch:
         # The cache-write slots are per token (one destination row per projected
         # token, absent rows marked -1) and the kernel lengths are per request;
         # their declaration examples carry the widest token count and request
-        # count. Windowed layers write circular pages through an arange page
-        # table whose width is the prepared staging page count; full layers pass
-        # the request's own per-call table, so no pages example exists there.
+        # count. The staged and record rows are cache-write sources, so their
+        # declaration examples are bfloat16 like the forwards' projected rows and
+        # the writers' priming runs warm the bfloat16-to-fp8 conversion the
+        # runtime actually executes. Windowed layers write circular pages through
+        # an arange page table whose width is the prepared staging page count;
+        # full layers pass the request's own per-call table, so no pages example
+        # exists there.
         rows = max(requests, 1)
         # Verification packs at most eight draft tokens per request (the config
         # validates block_size <= 8), so the widest windowed page table covers
@@ -82,10 +86,10 @@ class AttentionScratch:
                    zeros(tokens, heads, geometry.value_dim),
                    zeros(tokens, config.text["hidden_size"]),
                    zeros(tokens, config.text["hidden_size"]),
-                   zeros(tokens, kv_heads, geometry.key_dim, dtype=torch.float8_e4m3fn),
-                   zeros(tokens, kv_heads, geometry.value_dim, dtype=torch.float8_e4m3fn),
-                   zeros(tokens, kv_heads, geometry.key_dim, dtype=torch.float8_e4m3fn),
-                   zeros(tokens, kv_heads, geometry.value_dim, dtype=torch.float8_e4m3fn),
+                   zeros(tokens, kv_heads, geometry.key_dim),
+                   zeros(tokens, kv_heads, geometry.value_dim),
+                   zeros(tokens, kv_heads, geometry.key_dim),
+                   zeros(tokens, kv_heads, geometry.value_dim),
                    zeros(tokens, dtype=torch.int64).fill_(-1),
                    zeros(rows, dtype=torch.int32),
                    zeros(widest_pages, dtype=torch.int32) if widest_pages else None)

@@ -129,8 +129,10 @@ class _FusedDecoderLayer:
         # The attention and feed-forward outputs are per-call values; the fused
         # reduce-norm collectives take them as invocation sources and allocate their
         # normalized results inside the forward. The running residual stays in the
-        # decoder's persistent embedding row storage.
-        attended = torch.empty_like(scratch.embedding)
+        # decoder's persistent embedding row storage. The reduce-norm's source
+        # declaration shares the attention scratch's o_proj example instead of one
+        # fresh tensor per fused layer per graph.
+        attended = scratch.attention.partial[:scratch.embedding.shape[0]]
         self.post_attention_norm = PreparedAllReduceRMSNorm(attended, scratch.embedding,
             weights.post_attention_norm, scratch.normalized, eps=epsilon, runtime=runtime,
             coordinator=coordinator, session=session, name=name + ".attention_reduce_norm").functional(session=session)
@@ -203,7 +205,7 @@ class PreparedDecoder:
                                      dtype=torch.bfloat16, device=scratch.embedding.device)
         self.scoring = None if scoring is None else scoring.prepare(scratch.embedding, weights.head,
             vocabulary=weights.config.text["vocab_size"], session=session, coordinator=coordinator,
-            name=name + ".prompt", copy_source=True)
+            name=name + ".prompt")
         self.head = PreparedVocabularyProjection(scratch.hidden, weights.head, scratch.local_logits, scratch.logits,
             runtime=vocabulary_runtime, coordinator=coordinator, session=session, name=name + ".head")
 

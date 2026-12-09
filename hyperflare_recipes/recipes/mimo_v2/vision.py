@@ -43,7 +43,7 @@ class VisionInputs:
             return persistent_zeros(shape, dtype, device)
         n = PATCH_CAPACITIES[-1]
         return cls(zeros((n, 1536), torch.float32), zeros((n, 2), torch.int64), zeros(n // 4), zeros(n // 4),
-                   zeros(2), zeros(1), zeros(1), zeros(1) - 1, zeros(1, torch.int64), zeros(1))
+                   zeros(2), zeros(1), zeros(1), zeros(1).fill_(-1), zeros(1, torch.int64), zeros(1))
 
     def buffers(self):
         return {name: getattr(self, name) for name in self.__dataclass_fields__}

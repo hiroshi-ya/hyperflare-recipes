@@ -444,7 +444,7 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
                     add(
                         name,
                         forward,
-                        mode,
+                        kind,
                         rows,
                         capacity if mode == "prefill" else 1,
                         (

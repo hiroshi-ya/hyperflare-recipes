@@ -39,12 +39,12 @@ class BatchInputs:
             return persistent_zeros(shape, dtype, device)
         return cls(
             zeros((capacity, 8), torch.int64),
-            torch.full((capacity,), -1, dtype=torch.int32, device=device),
+            zeros((capacity,), torch.int32).fill_(-1),
             zeros(capacity, torch.int64),
             zeros(1, torch.int32),
             zeros(capacity, torch.int32),
             zeros(tokens, torch.int64),
-            torch.full((capacity, blocks), -1, dtype=torch.int32, device=device),
+            zeros((capacity, blocks), torch.int32).fill_(-1),
             zeros(capacity, torch.int32),
         )
 
