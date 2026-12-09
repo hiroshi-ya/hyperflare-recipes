@@ -63,11 +63,12 @@ class AttentionScratch:
             kind_geometry = next(a for a in geometries if ("swa" if a.window > 0 else "full") == kind)
             chunks = config.qkv_chunks(geometries.index(kind_geometry), shard)
             projected[kind] = zeros(tokens, sum(chunk.padded_rows for chunk in chunks))
-        # The cache-write slots and kernel lengths are per-call staging destinations;
-        # their declaration examples carry the widest request count and token count.
-        # Windowed layers write circular pages through an arange page table whose
-        # width is the prepared staging page count; full layers pass the request's
-        # own per-call table, so no pages example exists there.
+        # The cache-write slots are per token (one destination row per projected
+        # token, absent rows marked -1) and the kernel lengths are per request;
+        # their declaration examples carry the widest token count and request
+        # count. Windowed layers write circular pages through an arange page
+        # table whose width is the prepared staging page count; full layers pass
+        # the request's own per-call table, so no pages example exists there.
         rows = max(requests, 1)
         # Verification packs at most eight draft tokens per request (the config
         # validates block_size <= 8), so the widest windowed page table covers
@@ -85,8 +86,8 @@ class AttentionScratch:
                    zeros(tokens, kv_heads, geometry.value_dim, dtype=torch.float8_e4m3fn),
                    zeros(tokens, kv_heads, geometry.key_dim, dtype=torch.float8_e4m3fn),
                    zeros(tokens, kv_heads, geometry.value_dim, dtype=torch.float8_e4m3fn),
-                   zeros(rows, dtype=torch.int64),
-                   zeros(tokens, dtype=torch.int32),
+                   zeros(tokens, dtype=torch.int64).fill_(-1),
+                   zeros(rows, dtype=torch.int32),
                    zeros(widest_pages, dtype=torch.int32) if widest_pages else None)
 
     def rows(self, tokens):
@@ -189,11 +190,12 @@ class PreparedAttention(torch.nn.Module):
                     staging_pages = (geometry.window + width + PAGE_TOKENS - 1) // PAGE_TOKENS
                     key, value = key[:rows * staging_pages], value[:rows * staging_pages]
                     # Declaration examples for the commit writer's row geometry;
-                    # the commit writes the invocation's record rows per call.
+                    # the commit writes the invocation's record rows per call. The
+                    # priming slots cover the record rows: one entry per token.
                     record_key = narrow_rows(scratch.record_key, self.tokens, self.kv_heads)
                     record_value = narrow_rows(scratch.record_value, self.tokens, self.kv_heads)
                     self.commit_writer = PreparedPagedKVWriter(record_key, record_value,
-                        self.key_cache, self.value_cache, scratch.slots[:rows],
+                        self.key_cache, self.value_cache, scratch.slots[:self.tokens],
                         session=session, name=name + ".commit").functional()
                 self.staged_key, self.staged_value = key, value
                 # Declaration example for the windowed page table: one staged
@@ -297,11 +299,15 @@ class PreparedAttention(torch.nn.Module):
             pages = torch.arange(count, dtype=torch.int32, device=device).view(1, -1)
             query_start_loc = m.query_start_loc
         else:
-            stage_windows(self.key_cache, key, s.window_key, m)
-            stage_windows(self.value_cache, value, s.window_value, m)
+            # Verification stages into the bound staging rows: __init__ sliced
+            # window_key to one staging page set per request and the kernel reads
+            # that same buffer, so staging into the unbounded scratch would write
+            # past the declared page table and stage many extra positions.
+            stage_windows(self.key_cache, key, self.staged_key, m)
+            stage_windows(self.value_cache, value, self.staged_value, m)
             lengths.copy_(m.starts.clamp(max=a.window).int() + m.lengths)
             rows = m.lengths.numel()
-            staging = s.window_key.shape[0] // rows
+            staging = self.staged_key.shape[0] // rows
             pages = torch.arange(rows * staging, dtype=torch.int32, device=device).view(rows, staging)
             query_start_loc = m.query_start_loc
             # Verification records this layer's projected rows so accepting a

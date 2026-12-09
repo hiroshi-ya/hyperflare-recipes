@@ -87,9 +87,12 @@ class PreparedContext:
         live = (m.positions >= 0) & (offset < count) & (offset >= (count - self.window).clamp_min(0))
         self.slots.copy_(torch.where(live, m.state_rows[m.requests] * self.window + m.positions % self.window, -1))
         projected = self.norm(self.gather(self.project(auxiliary)))
-        self.project_kv(projected)
+        # The functionalized projection returns an invocation-local result; the
+        # declaration example stays zeroed, so the chunk view must read the call's
+        # own value.
+        kv = self.project_kv(projected)
         width = self.key.shape[1] * self.key.shape[2]
-        chunks = self.kv.view(self.kv.shape[0], len(self.stages), -1)
+        chunks = kv.view(kv.shape[0], len(self.stages), -1)
         for index, (norm, writer) in enumerate(self.stages):
             key = norm(chunks[:, index, :width].view_as(self.key))
             self.key.copy_(partial_rotary(key, m.positions, self.inverse))
@@ -176,8 +179,10 @@ class DraftAttention(torch.nn.Module):
         # Query offsets are per-call request metadata; the kernel keeps its
         # declaration shape bindings.
         self.attention = self.attention.functional(session=session, cu_seqlens_q=None)
-        partial = torch.empty((scratch.embedding.shape[0], self.heads * self.value_dim),
-                              dtype=torch.bfloat16, device=scratch.embedding.device)
+        # The o_proj weight spans hidden_size columns on every rank, so the
+        # projection example and the all-reduce width follow the scratch, whose
+        # width is hidden_size regardless of the rank's local head count.
+        partial = scratch.partial
         self.output = UnquantizedProjection(attended.flatten(1), weights.output, partial,
                                             session=session, name=name + ".output").functional(session=session)
         self.output_width = partial.shape[-1]
@@ -241,9 +246,11 @@ class PreparedDraft:
         self.weights, self.scratch = weights, scratch
         c = weights.config.draft
         self.tokens = scratch.embedding.shape[0]
-        # The speculative round reads the draft logits' geometry at preparation.
-        self.logit_shape = (self.tokens, c.text["vocab_size"])
-        self.logit_dtype = torch.float32
+        # The speculative round reads the draft logits' geometry at preparation and
+        # compiles its proposal kernels for the dtype the head actually emits, so
+        # both pairs must carry the scratch tensors' own shape and dtype.
+        self.logit_shape, self.logit_dtype = tuple(scratch.logits.shape), scratch.logits.dtype
+        self.local_logit_shape, self.local_logit_dtype = tuple(scratch.local_logits.shape), scratch.local_logits.dtype
         self.embedding = PreparedEmbedding(weights.embedding, metadata.token_ids, scratch.embedding,
             num_rows=metadata.live_counts[:1], session=session, name=name + ".embedding")
         self.layers = []

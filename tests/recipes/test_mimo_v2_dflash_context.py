@@ -24,6 +24,19 @@ class FakeProjection:
         return torch.zeros((source.shape[0], self.width))
 
 
+class NonZeroProjection:
+    """Projection stub returning a deterministic non-zero result per invocation."""
+
+    def __init__(self, source, weight, output, *, session, name):
+        self.width = output.shape[-1]
+
+    def functional(self, *, session, release_weight=False):
+        return self
+
+    def __call__(self, source):
+        return torch.ones((source.shape[0], self.width)) + source[:, :1]
+
+
 class FakeGather:
     def __init__(self, source, output, *, runtime, coordinator, session, name):
         self.width = output.shape[-1]
@@ -56,7 +69,7 @@ class FakePool:
         return self.regions[name]
 
 
-def draft_context(*, layers=2, tokens=8, window=1024):
+def draft_context(*, layers=2, tokens=8, window=1024, projection=FakeProjection):
     draft_attention = SimpleNamespace(heads=4, kv_heads=2, key_dim=64, value_dim=64,
                                       window=window, rotary_dim=32, theta=10000., sinks=False,
                                       local=lambda shard: (4, 2))
@@ -81,7 +94,7 @@ def draft_context(*, layers=2, tokens=8, window=1024):
     auxiliary = torch.zeros((tokens, 32))
     pool = FakePool(layers)
     with pytest.MonkeyPatch.context() as patched:
-        patched.setattr(module, "UnquantizedProjection", FakeProjection)
+        patched.setattr(module, "UnquantizedProjection", projection)
         patched.setattr(module, "PreparedAllGather", FakeGather)
         patched.setattr(module, "PreparedPagedKVWriter", RecordingWriter)
         context = module.PreparedContext(weights, auxiliary, None, pool, session=None,
@@ -115,6 +128,23 @@ def test_context_accepts_the_three_argument_generation_call():
     metadata = DecoderMetadata.allocate(4, 1, 4, "cpu")
     context(torch.zeros((4, 32)), torch.tensor((1,)), metadata)
     assert context.stages[0][1].invocations == 1
+
+
+def test_context_feeds_the_projected_kv_result_to_the_cache_writers():
+    """The context projection's invocation-local result, not the zeroed example, reaches the writers.
+
+    The functionalized projection returns a fresh tensor per call, so the
+    per-layer chunk views must read that result; reading the never-written
+    declaration example wrote all-zero keys and values into every draft layer's
+    context cache.
+    """
+    context, _ = draft_context(layers=2, tokens=8, projection=NonZeroProjection)
+    metadata = DecoderMetadata.allocate(8, 2, 4, "cpu")
+    context(torch.zeros((8, 32)), torch.tensor((2, 2)), metadata)
+    key, value, slots = context.stages[0][1].last
+    assert torch.any(key != 0) and torch.any(value != 0)
+    key, value, _ = context.stages[1][1].last
+    assert torch.any(key != 0) and torch.any(value != 0)
 
 
 def test_functional_releases_projection_examples_but_keeps_slots():
