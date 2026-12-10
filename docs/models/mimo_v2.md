@@ -34,10 +34,10 @@ continuation rows, `--prompt-logprobs`, and
   superseded by Flash MOPD for this deployment.
 - **DGX Spark TP2 (`mimo-v2.6-flash-mopd`):** Exceeds one Spark's DRAM; runs TP2
   across two Sparks over ConnectX-7 RoCEnante (rank 0 hub cache must hold the
-  checkpoint including `dflash/`). Native loading takes 85.5 GiB per rank with
+  checkpoint including `dflash/`). Native loading takes 84.2 GiB per rank with
   the KV cache sized at load; the declared per-rank scratch costs are Flash RL's
   measured budgets, which Flash MOPD shares because its tensors match Flash
-  RL's in count, shape, dtype, and shard count, while the 85.5 GiB per rank is
+  RL's in count, shape, dtype, and shard count, while the 84.2 GiB per rank is
   Flash MOPD's own TP2 loading measurement; image requests are unqualified on
   GB10.
 - **Flags:** `--native-dense-activations`.
