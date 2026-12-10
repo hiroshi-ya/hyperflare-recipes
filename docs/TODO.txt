@@ -502,7 +502,7 @@
 
 [ ] Stop allocating MiMo's per-graph draft-context declaration buffer at full
     token capacity. `PreparedDecoder.auxiliary`
-    (hyperflare_recipes/recipes/mimo_v2/decoder.py:202) allocates a zeros
+    (hyperflare_recipes/recipes/mimo_v2/decoder.py:203) allocates a zeros
     tensor of (token_capacity, target_layers * hidden_size) for every prefill
     graph - 420.62 MiB across the 256..4096 chunk capacities at TP2 - although
     the decoder's forward allocates its per-call auxiliary independently and
