@@ -235,7 +235,6 @@ def test_draft_attention_sizes_the_output_reduction_to_hidden_width():
     """The o_proj projection and all-reduce span hidden_size on every topology."""
     attention = draft_attention()
     assert attention.output.width == 512 and attention.output.weight_rows == 512
-    assert attention.output_width == 512
     assert attention.reduce.width == 512
     # The qkv example keeps the rank's packed per-head width.
     assert attention.qkv.width == 4 * 64 + 2 * (64 + 64)

@@ -10,7 +10,7 @@ from functools import partial
 import torch
 from transformers.models.qwen3.modeling_qwen3 import Qwen3DecoderLayer, Qwen3RMSNorm
 
-from ignition.preparation.persistent import persistent_zeros
+from ignition.preparation.persistent import persistent_copy, persistent_zeros
 from hyperflare_recipes.components.collectives import PreparedAllGather, PreparedAllReduce
 from hyperflare_recipes.components.embedding import PreparedEmbedding
 from hyperflare_recipes.components.linear import UnquantizedProjection
@@ -56,7 +56,9 @@ class PreparedContext:
         self.key = torch.zeros((tokens, kv_heads, a.key_dim), dtype=auxiliary.dtype, device=device)
         self.value = torch.zeros((tokens, kv_heads, a.value_dim), dtype=auxiliary.dtype, device=device)
         self.slots = torch.full((tokens,), -1, dtype=torch.int64, device=device)
-        self.inverse = inverse_frequencies(a, device)
+        # The rotary table is static across every call; persistent backing keeps
+        # it out of the transient pool's retained segments.
+        self.inverse = persistent_copy(inverse_frequencies(a, device))
         self.stages = []
         for index, layer in enumerate(weights.draft.layers):
             norm = canonical_norm(Qwen3RMSNorm, layer.key_norm, c.text["rms_norm_eps"])
@@ -164,13 +166,17 @@ class DraftAttention(torch.nn.Module):
         self.qkv = UnquantizedProjection(scratch.embedding, weights.qkv, scratch.qkv, session=session, name=name + ".qkv").functional(session=session)
         self.q_norm = canonical_norm(Qwen3RMSNorm, weights.query_norm, config.text["rms_norm_eps"])
         self.k_norm = canonical_norm(Qwen3RMSNorm, weights.key_norm, config.text["rms_norm_eps"])
-        self.inverse = inverse_frequencies(a, scratch.embedding.device)
+        # The rotary table and page-table example are static across every call;
+        # persistent backing keeps them out of the transient pool's retained
+        # segments.
+        self.inverse = persistent_copy(inverse_frequencies(a, scratch.embedding.device))
         self.key_cache, self.value_cache = (pool.reserved_region(f"draft{index}.{kind}") for kind in ("key", "value"))
         rows = metadata.lengths.numel()
         count = (a.window + config.block_size + 127) // 128
         self.staged_key = scratch.window_key[:rows * count]
         self.staged_value = scratch.window_value[:rows * count]
-        self.pages = torch.arange(rows * count, device=scratch.embedding.device, dtype=torch.int32).view(rows, count)
+        self.pages = persistent_copy(
+            torch.arange(rows * count, device=scratch.embedding.device, dtype=torch.int32).view(rows, count))
         self.lengths = torch.zeros_like(metadata.lengths)
         self.window = a.window
         query = torch.empty((scratch.embedding.shape[0], self.heads, self.key_dim),
@@ -189,7 +195,6 @@ class DraftAttention(torch.nn.Module):
         partial = scratch.partial
         self.output = UnquantizedProjection(attended.flatten(1), weights.output, partial,
                                             session=session, name=name + ".output").functional(session=session)
-        self.output_width = partial.shape[-1]
         reduced = torch.empty_like(partial)
         self.reduce = PreparedAllReduce(partial, reduced, runtime=runtime, coordinator=coordinator,
                                        session=session, name=name + ".reduce").functional(session=session)
@@ -205,7 +210,7 @@ class DraftAttention(torch.nn.Module):
     release_outputs = functional
 
     def forward(self, hidden_states, metadata):
-        s, m = self.scratch, metadata
+        m = metadata
         projected = self.qkv(hidden_states)
         rows = hidden_states.shape[0]
         query = torch.empty((rows, self.heads, self.key_dim), dtype=torch.bfloat16, device=hidden_states.device)

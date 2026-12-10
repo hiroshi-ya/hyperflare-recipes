@@ -104,10 +104,15 @@ class RotaryBatchInputs(BatchInputs):
     prefill_positions: torch.Tensor
 
     @classmethod
-    def allocate(cls, tokens, blocks, device, *, capacity, mixed=False):
-        inputs = BatchInputs.allocate(tokens, blocks, device, capacity=capacity, mixed=mixed)
-        return cls(**inputs.buffers(),
-            prefill_positions=torch.zeros((tokens, 3), dtype=torch.int64, device=device))
+    def allocate(cls, tokens, blocks, device, *, capacity, mixed=False, persistent=False):
+        inputs = BatchInputs.allocate(tokens, blocks, device, capacity=capacity, mixed=mixed, persistent=persistent)
+        if persistent:
+            from ignition.preparation.persistent import persistent_zeros
+
+            positions = persistent_zeros((tokens, 3), torch.int64, device)
+        else:
+            positions = torch.zeros((tokens, 3), dtype=torch.int64, device=device)
+        return cls(**inputs.buffers(), prefill_positions=positions)
 
     def buffers(self):
         """Upload buffers in graph input order: prompt positions follow the token ids."""

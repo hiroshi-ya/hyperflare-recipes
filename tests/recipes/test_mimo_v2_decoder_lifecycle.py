@@ -168,7 +168,7 @@ def test_decoder_returns_outputs_and_consume_per_call_metadata(monkeypatch):
 def test_auxiliary_taps_target_layers_per_call(monkeypatch):
     """Speculative feature taps write each call's target-layer rows into fresh storage."""
     d = decoder(monkeypatch, target_layers=(0, 1))
-    assert d.auxiliary.shape == (8, 16)
+    assert d.auxiliary_width == 16
     first = Metadata.allocate(8, 2, 4, "cpu")
     _, _, auxiliary, _ = d(first)
     assert auxiliary.shape == (8, 16)
@@ -179,8 +179,9 @@ def test_auxiliary_taps_target_layers_per_call(monkeypatch):
     assert torch.equal(auxiliary[:, 8:], torch.full((8, 8), 5.))
     _, _, second_auxiliary, _ = d(Metadata.allocate(8, 2, 4, "cpu"))
     assert second_auxiliary.data_ptr() != auxiliary.data_ptr()
-    # The declaration attribute keeps its shape for the draft context.
-    assert d.auxiliary.shape == (8, 16)
+    # The construction example stays bound until functionalization; the draft
+    # context reads the tap's width, which survives as an integer.
+    assert d.auxiliary.shape == (8, 16) and d.auxiliary_width == 16
 
 
 def test_functional_drops_decoder_state_and_releases_layers(monkeypatch):
@@ -195,6 +196,9 @@ def test_functional_drops_decoder_state_and_releases_layers(monkeypatch):
     assert all(layer.self_attn.functional_calls == 1 and layer.mlp.functional_calls == 1
                for layer in d.layers)
     assert d.scratch is None and d.metadata is None
+    # The construction-only auxiliary example frees with the decoder state; the
+    # draft context reads the tap width, which survives as an integer.
+    assert d.auxiliary is None and d.auxiliary_width == 0
     assert d.release_outputs() is d
 
 

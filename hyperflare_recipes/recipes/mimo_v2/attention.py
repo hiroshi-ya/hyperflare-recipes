@@ -13,6 +13,7 @@ from hyperflare_recipes.components.collectives import PreparedAllReduce
 from hyperflare_recipes.components.linear import UnquantizedProjection
 from hyperflare_recipes.components.paged_attention import PreparedPagedAttention, PreparedPagedKVWriter
 from hyperflare_recipes.components.window_attention import stage_windows, commit_window
+from ignition.preparation.persistent import persistent_copy
 
 from .pool import PAGE_TOKENS
 
@@ -166,8 +167,10 @@ class PreparedAttention(torch.nn.Module):
                                             coordinator=coordinator, session=session, name=name + ".reduce")
                           if reduce_output else None)
         geometry = self.geometry
-        self.inverse = 1.0 / (geometry.theta ** (torch.arange(0, geometry.rotary_dim, 2,
-                                   dtype=torch.float32, device=source.device) / geometry.rotary_dim))
+        # The rotary table is static across every call; persistent backing keeps
+        # it out of the transient pool's retained segments.
+        self.inverse = persistent_copy(1.0 / (geometry.theta ** (torch.arange(0, geometry.rotary_dim, 2,
+                                   dtype=torch.float32, device=source.device) / geometry.rotary_dim)))
         self.value_scale = config.text.get("attention_value_scale")
         self.key_cache, self.value_cache = pool.cache(layer, "key"), pool.cache(layer, "value")
         self.commit_writer = None

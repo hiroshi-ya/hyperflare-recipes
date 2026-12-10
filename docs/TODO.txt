@@ -468,7 +468,7 @@
     `router_and_gate` and opt-in `--speculative-method dflash2 --online-mxfp8
     --online-mxfp8-scope all` exported-core serving + `--reuse-weights` reload
     and KLD ablation are verified on GB10).
-    
+
 [ ] Qualify Inkling 2 DSpark FP8 E4M3 draft KV caches on Small TP4, SM103, and
     SM121, and measure live MTP mean accepted tokens per round against matched
     BF16-draft cores (Mini TP1 SM120 live export/serving was validated with
@@ -499,17 +499,3 @@
     classic MTP (`--speculative-method mtp`), `--prompt-logprobs`, and
     SM120/SM103 GPUs. Close when post-#211 SM121 serving and each remaining
     supported target pass exported-core qualification.
-
-[ ] Stop allocating MiMo's per-graph draft-context declaration buffer at full
-    token capacity. The `PreparedDecoder.auxiliary` attribute in
-    hyperflare_recipes/recipes/mimo_v2/decoder.py allocates a zeros
-    tensor of (token_capacity, target_layers * hidden_size) for every prefill
-    graph - 420.62 MiB across the 256..4096 chunk capacities at TP2 - although
-    the decoder's forward allocates its per-call auxiliary independently and
-    the buffer is only the shape example `PreparedGeneration.context_factory`
-    passes to `PreparedContext` for its projection binding. Share one
-    declaration example across the prefill graphs, allocate it inside a
-    graph scratch pool, or let `PreparedContext` take its geometry from the
-    shared scratch instead. Close when a full TP2 export's memory inventory
-    no longer lists the per-graph `auxiliary` entries under preparation-only
-    disposable storage and the MiMo CPU suite passes.

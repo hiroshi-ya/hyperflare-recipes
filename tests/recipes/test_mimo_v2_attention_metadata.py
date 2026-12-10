@@ -152,17 +152,23 @@ def test_forward_rewrites_slots_and_lengths_from_the_call_metadata(attention):
     m = metadata()
     m.positions.copy_(torch.tensor((0, 1, 2, 3, 4, 5, 6, 7)))
     m.token_page_table.copy_(torch.arange(32).reshape(8, 4) % 16)
+    # One live position sits on an absent page: its slot stays absent rather
+    # than deriving a negative page address.
+    m.token_page_table[2, 0] = -1
     m.starts.copy_(torch.tensor((0, 6)))
     m.lengths.copy_(torch.tensor((6, 2)))
     hidden = torch.zeros((8, 128))
     attention.forward(hidden, m)
-    # Live tokens map to their token page and page offset; absent positions keep absent slots.
+    # Live tokens map to their token page and page offset; absent positions and
+    # absent pages keep absent slots.
     rows = torch.arange(m.positions.numel())
     columns = (m.positions.clamp_min(0) // 128).clamp(max=m.token_page_table.shape[1] - 1)
-    expected = torch.where(m.positions >= 0,
-        m.token_page_table[rows, columns].long() * 128 + m.positions.remainder(128), -1)
+    pages = m.token_page_table[rows, columns]
+    expected = torch.where((m.positions >= 0) & (pages >= 0),
+        pages.long() * 128 + m.positions.remainder(128), -1)
     slots, lengths = attention.writer.last[2], attention.attention.invocations[0]["cache_seqlens"]
     assert torch.equal(slots, expected)
+    assert slots[2].item() == -1
     assert torch.equal(lengths, (m.starts + m.lengths).int())
 
 

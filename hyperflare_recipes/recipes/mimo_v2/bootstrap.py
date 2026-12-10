@@ -51,9 +51,8 @@ from ignition.preparation.tuning_replicas import TuningReplica
 from ignition.progress import phase
 
 from .recipe import MiMoV2Parameters, RECIPE
-from hyperflare_recipes.components.paged_batch import BatchInputs, Metadata
+from hyperflare_recipes.components.paged_batch import BatchInputs, Metadata, PreparedBatch
 from hyperflare_recipes.components.paged_generation import PreparedGeneration
-from .batch import PreparedBatch
 from .decoder import PreparedDecoder, Scratch
 from .dflash import SpeculativePreparation
 from .model import DecoderEnvironment
@@ -214,7 +213,9 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
             dflash=config.dflash,
         )
         requests = DeviceRequestState.allocate(device, vocab_size=152576, capacity=slots)
-        inputs = BatchInputs.allocate(config.prefill_chunk_size, blocks, device, capacity=slots)
+        # Graph inputs survive the preparation transient pool into capture and
+        # serving, so their storage is persistent-backed.
+        inputs = BatchInputs.allocate(config.prefill_chunk_size, blocks, device, capacity=slots, persistent=True)
         if config.dflash:
             # The speculative round's capture example packs every request at its
             # verification width: the round's post-verification view groups the

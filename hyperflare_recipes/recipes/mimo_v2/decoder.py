@@ -204,7 +204,11 @@ class PreparedDecoder:
                 self.layers.append(layer.eval())
         self.norm = canonical_norm(norm_type, weights.norm, c["layernorm_epsilon"])
         self.target_layers = () if weights.draft is None else weights.config.draft.target_layers
-        self.auxiliary = torch.zeros((scratch.embedding.shape[0], len(self.target_layers) * c["hidden_size"]),
+        # The draft context reads the tap's column width as a declaration; the
+        # tensor itself is construction-only. The forward allocates its own
+        # per-call rows and the width survives as an int after release.
+        self.auxiliary_width = len(self.target_layers) * c["hidden_size"]
+        self.auxiliary = torch.zeros((scratch.embedding.shape[0], self.auxiliary_width),
                                      dtype=torch.bfloat16, device=scratch.embedding.device)
         self.scoring = None if scoring is None else scoring.prepare(scratch.embedding, weights.head,
             vocabulary=weights.config.text["vocab_size"], session=session, coordinator=coordinator,
@@ -216,7 +220,7 @@ class PreparedDecoder:
         hidden = self.embedding(token_ids=metadata.token_ids, num_rows=metadata.live_counts[:1])
         if self.vision is not None:
             self.vision.inject(metadata, hidden)
-        auxiliary = (torch.empty((hidden.shape[0], self.auxiliary.shape[1]),
+        auxiliary = (torch.empty((hidden.shape[0], self.auxiliary_width),
                                 dtype=torch.bfloat16, device=hidden.device)
                      if self.target_layers else None)
         verification = [] if self.verify else None
@@ -259,9 +263,10 @@ class PreparedDecoder:
         """Return a decoder whose temporaries are invocation-local values.
 
         The embedding token ids, layer modules, prompt scoring, and vocabulary
-        head take their invocation inputs per call. The auxiliary tap retains its
-        declaration shape for the draft context's declaration, and per-call
-        values no longer flow through decoder-owned scratch.
+        head take their invocation inputs per call, and per-call values no
+        longer flow through decoder-owned scratch. The draft context reads the
+        auxiliary tap's width before this call, so the construction example
+        frees here and the width survives as an integer.
         """
         self.embedding.functional(session=session, dynamic_inputs=True)
         for layer in self.layers:
@@ -270,7 +275,7 @@ class PreparedDecoder:
         # Prompt scoring functionalizes during its prepare(); the head unbinds its
         # projection destinations here.
         self.head.functional(session=session)
-        self.scratch = self.metadata = None
+        self.scratch = self.metadata = self.auxiliary = None
         return self
 
     def release_outputs(self, *, session=None):
@@ -284,4 +289,4 @@ class PreparedDecoder:
             layer.self_attn.commit(counts, record, metadata)
 
     def scratch_tensors(self):
-        return (self.auxiliary, *(layer.self_attn.scratch_tensors() for layer in self.layers))
+        return *(layer.self_attn.scratch_tensors() for layer in self.layers),
