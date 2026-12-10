@@ -75,28 +75,27 @@ class PreparedFeedForward(torch.nn.Module):
         source, output = scratch.normalized, scratch.dense.output
         if weights.mlp is not None:
             self.dense = PreparedMLP(source, weights.mlp, scratch.dense.gate_up, scratch.dense.intermediate,
-                output, session=session, name=name, workspace=workspace).functional(session=session)
+                output, session=session, name=name, workspace=workspace)
         else:
             self.router_projection = UnquantizedProjection(source, weights.router, scratch.router_logits,
-                                                           session=session, name=name + ".gate").functional(session=session)
+                                                           session=session, name=name + ".gate")
             c = config.text
             self.router = PreparedRouter(scratch.router_logits, scratch.router, session=session,
                 name=name + ".route", score_func=c["scoring_func"], renormalize=c["norm_topk_prob"],
                 routed_scaling_factor=c.get("routed_scaling_factor") or 1., correction_bias=weights.correction,
-                num_valid_tokens=num_valid_tokens).functional(session=session)
+                num_valid_tokens=num_valid_tokens)
             self.experts = PreparedRoutedExperts(source, weights.experts, scratch.router.ids, scratch.router.weights,
                 output, session=session, name=name + ".experts", workspace=workspace,
-                router_plan=self.router.plan).functional(session=session)
+                router_plan=self.router.plan)
         self.reduction = (PreparedAllReduce(output, scratch.reduced, runtime=runtime,
-                                            coordinator=coordinator, session=session, name=name + ".reduce").functional(session=session)
+                                            coordinator=coordinator, session=session, name=name + ".reduce")
                           if reduce_output else None)
 
     def functional(self, *, session):
         """Return a feed-forward whose temporaries are invocation-local values.
 
-        The members functionalize during construction; this call keeps the
-        decoder's lifecycle uniform and stays idempotent for layers whose
-        members were already unbound.
+        The decoder functionalizes every layer once before capture; repeat calls
+        stay idempotent for released layers.
         """
         if self.dense is not None:
             self.dense.functional(session=session)

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from hyperflare_recipes.recipes.mimo_v2.state import DecoderMetadata
+from hyperflare_recipes.components.paged_batch import Metadata
 
 
 class FakeLayer(torch.nn.Module):
@@ -141,7 +141,7 @@ def decoder(monkeypatch, *, target_layers=()):
         embedding=torch.zeros((8, 8)), normalized=torch.zeros((8, 8)),
         attention=object(), dense=SimpleNamespace(output=torch.zeros((8, 8))),
         hidden=torch.zeros((2, 8)), local_logits=torch.zeros((2, 4)), logits=torch.zeros((2, 4)))
-    decoder = module.PreparedDecoder(weights, environment, scratch, DecoderMetadata.allocate(8, 2, 4, "cpu"),
+    decoder = module.PreparedDecoder(weights, environment, scratch, Metadata.allocate(8, 2, 4, "cpu"),
         None, mode="prefill", runtime=SimpleNamespace(), vocabulary_runtime=SimpleNamespace(),
         coordinator=None, session=None, name="test", workspace=None)
     return decoder
@@ -150,7 +150,7 @@ def decoder(monkeypatch, *, target_layers=()):
 def test_decoder_returns_outputs_and_consume_per_call_metadata(monkeypatch):
     """The decoder call returns sampled hidden rows, logits, auxiliary, and records."""
     d = decoder(monkeypatch)
-    first, second = DecoderMetadata.allocate(8, 2, 4, "cpu"), DecoderMetadata.allocate(8, 2, 4, "cpu")
+    first, second = Metadata.allocate(8, 2, 4, "cpu"), Metadata.allocate(8, 2, 4, "cpu")
     first.sample_indices.copy_(torch.tensor((0, 3)))
     second.sample_indices.copy_(torch.tensor((1, 6)))
     hidden, logits, auxiliary, records = d(first)
@@ -169,7 +169,7 @@ def test_auxiliary_taps_target_layers_per_call(monkeypatch):
     """Speculative feature taps write each call's target-layer rows into fresh storage."""
     d = decoder(monkeypatch, target_layers=(0, 1))
     assert d.auxiliary.shape == (8, 16)
-    first = DecoderMetadata.allocate(8, 2, 4, "cpu")
+    first = Metadata.allocate(8, 2, 4, "cpu")
     _, _, auxiliary, _ = d(first)
     assert auxiliary.shape == (8, 16)
     # Each target layer's post-layer rows occupy their column block: the first layer's
@@ -177,7 +177,7 @@ def test_auxiliary_taps_target_layers_per_call(monkeypatch):
     # second's accumulates the first's feed-forward and attention into 5.
     assert torch.equal(auxiliary[:, :8], torch.full((8, 8), 2.))
     assert torch.equal(auxiliary[:, 8:], torch.full((8, 8), 5.))
-    _, _, second_auxiliary, _ = d(DecoderMetadata.allocate(8, 2, 4, "cpu"))
+    _, _, second_auxiliary, _ = d(Metadata.allocate(8, 2, 4, "cpu"))
     assert second_auxiliary.data_ptr() != auxiliary.data_ptr()
     # The declaration attribute keeps its shape for the draft context.
     assert d.auxiliary.shape == (8, 16)
@@ -186,7 +186,7 @@ def test_auxiliary_taps_target_layers_per_call(monkeypatch):
 def test_functional_drops_decoder_state_and_releases_layers(monkeypatch):
     """Functionalization unbinds the embedding and head and drops scratch/metadata."""
     d = decoder(monkeypatch)
-    metadata = DecoderMetadata.allocate(8, 2, 4, "cpu")
+    metadata = Metadata.allocate(8, 2, 4, "cpu")
     d(metadata)
     released = d.functional(session=None)
     assert released is d
@@ -202,7 +202,7 @@ def test_commit_fans_out_to_every_layer(monkeypatch):
     """Speculative commits reach each layer's attention with its own record."""
     d = decoder(monkeypatch)
     counts = torch.tensor((2, 4))
-    metadata = DecoderMetadata.allocate(8, 2, 4, "cpu")
+    metadata = Metadata.allocate(8, 2, 4, "cpu")
     records = tuple(f"record{index}" for index in range(len(d.layers)))
     d.commit(counts, records, metadata)
     for index, layer in enumerate(d.layers):
@@ -214,7 +214,7 @@ def test_verify_decoder_returns_per_layer_records(monkeypatch):
     """A verify-mode decoder collects each layer's record into the returned records."""
     d = decoder(monkeypatch)
     d.verify = True
-    metadata = DecoderMetadata.allocate(8, 2, 4, "cpu")
+    metadata = Metadata.allocate(8, 2, 4, "cpu")
     _, _, _, records = d(metadata)
     assert len(records) == len(d.layers)
     assert all(record is not None for record in records)

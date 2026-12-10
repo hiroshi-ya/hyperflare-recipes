@@ -10,8 +10,8 @@ import pytest
 import torch
 
 from hyperflare_recipes.components.parallel import TensorParallelShard
-from hyperflare_recipes.recipes.mimo_v2.batch import BatchInputs, PreparedBatch
-from hyperflare_recipes.recipes.mimo_v2.state import DecoderMetadata
+from hyperflare_recipes.components.paged_batch import BatchInputs, Metadata
+from hyperflare_recipes.recipes.mimo_v2.batch import PreparedBatch
 
 VOCABULARY = 152576
 
@@ -67,14 +67,13 @@ def batch(mode, rows, tokens=8, blocks=4, *, slots=4, batch_type="recipe", page_
         vocab_size=VOCABULARY,
     )
     inputs = BatchInputs.allocate(tokens, blocks, device, capacity=slots)
-    metadata = DecoderMetadata.allocate(tokens, rows, blocks, device)
+    metadata = Metadata.allocate(tokens, rows, blocks, device)
     shard = TensorParallelShard(0, 2)
     pool = SimpleNamespace(memory_capacity=torch.tensor((16, 64), dtype=torch.int64))
     if batch_type == "shared":
-        from hyperflare_recipes.components.paged_batch import Metadata, PreparedBatch as shared
+        from hyperflare_recipes.components.paged_batch import PreparedBatch as shared
 
         batch_type = shared
-        metadata = Metadata.allocate(tokens, rows, blocks, device)
     else:
         batch_type = PreparedBatch
     with pytest.MonkeyPatch.context() as patched:

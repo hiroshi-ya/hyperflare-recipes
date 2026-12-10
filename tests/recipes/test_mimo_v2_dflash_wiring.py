@@ -63,7 +63,7 @@ def test_round_builds_no_decoder_or_context_for_proposal_only_rounds():
     """A verification-only round skips the target decoder and draft context entirely."""
     import torch
 
-    from hyperflare_recipes.recipes.mimo_v2.state import DecoderMetadata
+    from hyperflare_recipes.components.paged_batch import Metadata
 
     # The round's construction path builds the decoder and context only when the
     # round is not proposal-only; the source contract pins that.
@@ -71,5 +71,5 @@ def test_round_builds_no_decoder_or_context_for_proposal_only_rounds():
     assert "None if proposal_only else forwards.decoder" in source
     assert "None if proposal_only else forwards.context" in source
     # Packed verification metadata carries the widest per-request span.
-    metadata = DecoderMetadata.allocate(8, 2, 4, "cpu", samples=4, max_query_tokens=3)
+    metadata = Metadata.allocate(8, 2, 4, "cpu", samples=4, max_query_tokens=3)
     assert metadata.max_query_tokens == 3 and metadata.sample_indices.numel() == 4

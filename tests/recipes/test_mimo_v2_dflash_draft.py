@@ -10,7 +10,7 @@ import pytest
 import torch
 
 import hyperflare_recipes.recipes.mimo_v2.dflash as module
-from hyperflare_recipes.recipes.mimo_v2.state import DecoderMetadata
+from hyperflare_recipes.components.paged_batch import Metadata
 
 
 class FakeEmbedding:
@@ -104,7 +104,7 @@ def draft(*, layers=2, tokens=8, block_size=4, noise_token=77):
         patched.setattr(module, "DraftAttention", FakeDraftAttention)
         patched.setattr(module, "DraftMLP", FakeDraftMLP)
         patched.setattr(module, "Qwen3RMSNorm", FakeDraftNorm)
-        prepared = module.PreparedDraft(weights, scratch, DecoderMetadata.allocate(tokens, 2, 4, "cpu"),
+        prepared = module.PreparedDraft(weights, scratch, Metadata.allocate(tokens, 2, 4, "cpu"),
             pool, runtime=object(), vocabulary_runtime=object(), coordinator=None,
             session=None, name="test", workspace=None)
     return prepared, weights
@@ -113,7 +113,7 @@ def draft(*, layers=2, tokens=8, block_size=4, noise_token=77):
 def test_draft_returns_logits_and_no_selector_features_from_the_invocation():
     """The speculative round unpacks the draft's call result as (logits, features)."""
     prepared, _ = draft()
-    metadata = DecoderMetadata.allocate(8, 2, 4, "cpu", samples=8)
+    metadata = Metadata.allocate(8, 2, 4, "cpu", samples=8)
     metadata.sample_indices.copy_(torch.tensor((0, 1, 2, 3, 4, 5, 6, 7)))
     logits, features = prepared(metadata)
     assert logits.shape == (8, 16) and features is None
@@ -125,7 +125,7 @@ def test_draft_returns_logits_and_no_selector_features_from_the_invocation():
 def test_draft_masks_noise_tokens_with_the_checkpoint_embedding():
     """Noise-token positions take the mask embedding instead of the lookup."""
     prepared, weights = draft()
-    metadata = DecoderMetadata.allocate(8, 2, 4, "cpu", samples=8)
+    metadata = Metadata.allocate(8, 2, 4, "cpu", samples=8)
     metadata.token_ids.copy_(torch.tensor((1, 2, 77, 4, 5, 6, 7, 8)))
     metadata.sample_indices.copy_(torch.arange(8))
     prepared(metadata)
@@ -141,7 +141,7 @@ def test_draft_masks_noise_tokens_with_the_checkpoint_embedding():
 def test_draft_layers_receive_the_invocation_metadata():
     """Every attention layer consumes the same packed span."""
     prepared, _ = draft()
-    metadata = DecoderMetadata.allocate(8, 2, 4, "cpu", samples=8)
+    metadata = Metadata.allocate(8, 2, 4, "cpu", samples=8)
     prepared(metadata)
     assert all(layer.self_attn.calls == [metadata] for layer in prepared.layers)
 
@@ -224,7 +224,7 @@ def draft_attention(*, heads=4, kv_heads=2, key_dim=64, value_dim=64, hidden=512
         patched.setattr(module, "PreparedAllReduce", FakeAllReduce)
         patched.setattr(module, "Qwen3RMSNorm", FakeDraftNorm)
         attention = module.DraftAttention(0, weights, config, scratch,
-            DecoderMetadata.allocate(tokens, rows, 4, "cpu"), pool, runtime=object(), coordinator=None,
+            Metadata.allocate(tokens, rows, 4, "cpu"), pool, runtime=object(), coordinator=None,
             session=None, name="test", workspace=None)
     return attention
 

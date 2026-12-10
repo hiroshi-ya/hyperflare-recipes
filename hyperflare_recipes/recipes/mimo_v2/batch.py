@@ -4,52 +4,14 @@
 
 """Fixed native uploads and captured request metadata for MiMo text forwards."""
 
-from dataclasses import dataclass
-
 import torch
 
 from hyperflare_recipes.components.parallel import TensorParallelShard
+from hyperflare_recipes.components.paged_batch import BatchInputs, Metadata
 from ignition.components.sampling import ERROR, RUNNING, DeviceRequestState
 from hyperflare_recipes.components.token_state import PreparedTokenState
 
 from .pool import PAGE_TOKENS
-from .state import DecoderMetadata
-
-
-@dataclass(frozen=True)
-class BatchInputs:
-    request_state_rows: torch.Tensor
-    row_slot_ids: torch.Tensor
-    row_generations: torch.Tensor
-    live_rows: torch.Tensor
-    query_lengths: torch.Tensor
-    token_ids: torch.Tensor
-    page_tables: torch.Tensor
-    sample_enabled: torch.Tensor
-
-    @classmethod
-    def allocate(cls, tokens, blocks, device, *, capacity=4):
-        if any(type(value) is not int or value <= 0 for value in (tokens, blocks)):
-            raise ValueError("MiMo upload capacities require positive token and page counts")
-        # Graph inputs survive the preparation transient pool into capture and
-        # serving, so their storage is persistent-backed.
-        from ignition.preparation.persistent import persistent_zeros
-
-        def zeros(shape, dtype=torch.int32):
-            return persistent_zeros(shape, dtype, device)
-        return cls(
-            zeros((capacity, 8), torch.int64),
-            zeros((capacity,), torch.int32).fill_(-1),
-            zeros(capacity, torch.int64),
-            zeros(1, torch.int32),
-            zeros(capacity, torch.int32),
-            zeros(tokens, torch.int64),
-            zeros((capacity, blocks), torch.int32).fill_(-1),
-            zeros(capacity, torch.int32),
-        )
-
-    def buffers(self):
-        return {name: getattr(self, name) for name in self.__dataclass_fields__}
 
 
 class PreparedBatch:
@@ -62,7 +24,7 @@ class PreparedBatch:
     with the forward.
     """
 
-    def __init__(self, inputs, requests: DeviceRequestState, metadata: DecoderMetadata, *, mode,
+    def __init__(self, inputs, requests: DeviceRequestState, metadata: Metadata, *, mode,
                  shard: TensorParallelShard, pool, verification_width=1, target_token_capacity=None,
                  input_vocabulary=None, validate_prefill=None, page_tokens=PAGE_TOKENS, buffers=None):
         self.inputs, self.requests, self.metadata, self.shard = inputs, requests, metadata, shard
@@ -173,7 +135,7 @@ class PreparedBatch:
         live = offsets < ends[-1]
         pages = torch.where(active[:, None], b.page_tables[slots], -1)
         tokens = b.token_ids[:self.tokens] if self.mode == "prefill" else pending_tokens[request]
-        metadata = DecoderMetadata.allocate(self.tokens, self.rows, b.page_tables.shape[1], r.generation.device,
+        metadata = Metadata.allocate(self.tokens, self.rows, b.page_tables.shape[1], r.generation.device,
             samples=self.sample_count, max_query_tokens=self.max_query_tokens)
         metadata.token_ids.copy_(torch.where(live, tokens, 0))
         metadata.sample_indices.copy_((ends - 1).clamp(min=0).to(torch.int64).expand(self.sample_count))

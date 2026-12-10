@@ -9,8 +9,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-import hyperflare_recipes.recipes.mimo_v2.generation as module
-from hyperflare_recipes.recipes.mimo_v2.state import DecoderMetadata
+import hyperflare_recipes.components.paged_generation as module
+from hyperflare_recipes.components.paged_batch import Metadata
 
 VOCABULARY = 152576
 
@@ -100,9 +100,9 @@ def generation(monkeypatch, *, sample=True, draft=None, context_factory=None, ab
     monkeypatch.setattr(module, "prepare_sampling_broadcast", lambda *args, **kwargs: None)
     monkeypatch.setattr(module, "save_hidden", lambda *args: None)
     decoder = FakeDecoder(draft=draft)
-    metadata = DecoderMetadata.allocate(2, 2, 4, "cpu")
+    metadata = Metadata.allocate(2, 2, 4, "cpu")
     batch = fake_batch(metadata)
-    gen = module.PreparedGeneration(decoder, batch, None, None, None, pool=decoder.pool,
+    gen = module.PreparedGeneration(decoder, batch, None, None, None,
         runtime=object(), coordinator=None, session=None, name="test", workspace=None,
         context_factory=context_factory, sample=sample, absorb_context=absorb_context)
     return gen, decoder, batch, metadata

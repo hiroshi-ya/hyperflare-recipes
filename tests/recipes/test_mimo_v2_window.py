@@ -300,12 +300,12 @@ def verify_attention(*, rows=3, width=8, requests=4):
     from types import SimpleNamespace
 
     from hyperflare_recipes.recipes.mimo_v2.attention import AttentionScratch, PreparedAttention
-    from hyperflare_recipes.recipes.mimo_v2.state import DecoderMetadata
+    from hyperflare_recipes.components.paged_batch import Metadata
 
     tokens = rows * width
     scratch = AttentionScratch.allocate(window_config(), SimpleNamespace(world_size=1), tokens, "cpu",
                                         requests=requests)
-    metadata = DecoderMetadata.allocate(tokens, rows, 4, "cpu", max_query_tokens=width)
+    metadata = Metadata.allocate(tokens, rows, 4, "cpu", max_query_tokens=width)
     metadata.starts.copy_(torch.arange(rows) * width)
     metadata.lengths.copy_(torch.full((rows,), width, dtype=torch.int32))
     metadata.state_rows.copy_(torch.arange(rows))

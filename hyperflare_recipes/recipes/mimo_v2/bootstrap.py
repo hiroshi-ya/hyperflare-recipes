@@ -51,14 +51,14 @@ from ignition.preparation.tuning_replicas import TuningReplica
 from ignition.progress import phase
 
 from .recipe import MiMoV2Parameters, RECIPE
-from .batch import BatchInputs, PreparedBatch
+from hyperflare_recipes.components.paged_batch import BatchInputs, Metadata
+from hyperflare_recipes.components.paged_generation import PreparedGeneration
+from .batch import PreparedBatch
 from .decoder import PreparedDecoder, Scratch
 from .dflash import SpeculativePreparation
-from .generation import PreparedGeneration
 from .model import DecoderEnvironment
 from .pool import PAGE_TOKENS, ContinuationPool, continuation_layout, page_bytes
 from .frontend import chat_template_asset
-from .state import DecoderMetadata
 from .vision import FEATURES, PATCH_CAPACITIES, VISION_WIDTH, PreparedVision, VisionInputs, VisionScratch
 from .vision_state import PreparedVisionGeneration
 from ignition.components.vision_state import PrefillVisionInputs, VisionState
@@ -174,33 +174,6 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
     device = torch.device("cuda", config.devices[rank])
     torch.cuda.set_device(device)
 
-    def report_memory(stage):
-        """Report device free, torch allocation, and process RSS at a milestone.
-
-        Integrated-GPU tuning sizes its scratch limit from free device memory;
-        a shortfall between stages identifies which preparation step retains it.
-        Core-backed physical storage (weights, KV pages, collectives) is mapped
-        outside torch's allocator, so the report attributes it by owner: the
-        persistent weight arena, the dynamic cache regions, and every retained
-        preparation pool.
-        """
-        if progress is None:
-            return
-        rss = int(Path("/proc/self/statm").read_text().split()[1]) * 4096 if Path("/proc/self/statm").is_file() else 0
-        persistent = sum(region.nbytes for region in core_storage.persistent_regions)
-        dynamic = sum(region.nbytes for region in core_storage.dynamic_regions)
-        pools = {}
-        for segment in torch.cuda.memory_snapshot(include_traces=False):
-            if segment["device"] != device.index:
-                continue
-            pool_id = tuple(segment["segment_pool_id"])
-            pools[pool_id] = pools.get(pool_id, 0) + segment["total_size"]
-        detail = ", ".join(f"pool{id_}={size >> 20} MiB" for id_, size in pools.items())
-        progress(f"{stage}: free={torch.cuda.mem_get_info(device)[0] >> 20} MiB, "
-                 f"allocated={torch.cuda.memory_allocated(device) >> 20} MiB, "
-                 f"reserved={torch.cuda.memory_reserved(device) >> 20} MiB, rss={rss >> 20} MiB, "
-                 f"weights_persistent={persistent >> 20} MiB, cache_dynamic={dynamic >> 20} MiB{detail}")
-
     with phase(progress, "Inspect checkpoint"):
         manifest = inspect_indexed_checkpoint(snapshot)
     from hyperflare_recipes.components.model import validate_max_position_embeddings
@@ -217,7 +190,6 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
                 paths += inspect_indexed_checkpoint(manifest.snapshot / "dflash").shard_paths
             release_page_cache(paths)
     release_unused()
-    report_memory("after weights")
     sequence = persistent_zeros((1,), torch.int64, device)
     with phase(progress, "Allocate model state and collectives"):
         layout = continuation_layout(weights.config, shard, dflash=config.dflash)
@@ -370,7 +342,6 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
     scoring = PromptScoring.allocate(config, device, buffers, frame=frame, group=group,
         ipc=core_storage.peer_storage, runtime=collective, coordinator=coordinator)
     del manifest
-    report_memory("after model state")
     modes = serving_modes(config.dflash, config.mtp_only)
     count = (
         len(modes) * (prefill_graph_count(config.prefill_capacities, scoring) + 4 * len(config.batch_capacities))
@@ -387,9 +358,6 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
             forwards[name] = forward
             signatures[name] = GraphSignature(kind, rows, tokens, tuple(fields), speculation_enabled=enabled,
                 packed_token_capacity=packed_tokens)
-            if progress is not None:
-                progress(f"catalog {name}: reserved={torch.cuda.memory_reserved(device) >> 20} MiB, "
-                         f"allocated={torch.cuda.memory_allocated(device) >> 20} MiB")
             stage.update(advance=1)
 
         forward_inputs = (*inputs.buffers(), "sampling_grammar_mask")
@@ -401,7 +369,7 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
                 for capacity in capacities:
                     rows = 1 if mode == "prefill" else capacity
                     name = f"{kind}{capacity}" + (suffix if mode == "prefill" else "")
-                    metadata[name] = DecoderMetadata.allocate(capacity, rows, blocks, device)
+                    metadata[name] = Metadata.allocate(capacity, rows, blocks, device)
                     storage = prefill_storage if mode == "prefill" else decoder_storage
                     scratch[name] = storage.rows(capacity, rows)
                     decoder = PreparedDecoder(
@@ -433,7 +401,6 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
                         completion,
                         frame,
                         sequence,
-                        pool=pool,
                         runtime=collective,
                         coordinator=coordinator,
                         session=session,
@@ -542,9 +509,10 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
                         (*fields, "page_tables", *commands.buffers()),
                         enabled=enabled,
                     )
-    # Construction-only references keep their tensors active in the transient
-    # pool, whose exit after tuning rejects pinned allocations; the capture
-    # reads forwards and signatures only.
+    # Construction-only references would keep their tensors active in the
+    # transient pool through tuning; clearing them lets the pool's exit after
+    # tuning reclaim the inactive segments. The capture reads forwards and
+    # signatures only.
     scratch.clear()
     metadata.clear()
     if progress is not None:
@@ -555,6 +523,11 @@ def prepare_rank(snapshot, config, *, rank, group, progress=None, core_storage=N
     # b12x/attention/paged retains metadata/resource tensors during session.tune() until FlashInfer routes them to retained storage.
     with phase(progress, "Prepare and tune kernels") as stage, core_storage.transient(allow_pinned=True):
         tuning = session.tune(show_progress=progress is not None and rank == 0, console=stage.console)
+    # Tuning finalized the arena's bindings; run the registered preparation
+    # releases (the staged-attention replay metadata) before capture. The arena
+    # stays retained as a resource: vision's varlen attention reads its serving
+    # scratch through capture, and the report cites its serving size.
+    arena.release_preparation()
     stream, graph_pool = torch.cuda.Stream(device=device), core_storage.graph_pool.id
     pages = initial_pages
 

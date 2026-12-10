@@ -12,7 +12,7 @@ import torch
 from hyperflare_recipes.components.parallel import TensorParallelShard
 from hyperflare_recipes.recipes.mimo_v2.attention import PreparedAttention
 from hyperflare_recipes.recipes.mimo_v2.config import ModelConfig
-from hyperflare_recipes.recipes.mimo_v2.state import DecoderMetadata
+from hyperflare_recipes.components.paged_batch import Metadata
 
 
 def config():
@@ -83,7 +83,7 @@ class FakeReduction:
 
 
 def metadata(tokens=8, rows=2, blocks=4, max_query_tokens=8):
-    return DecoderMetadata.allocate(tokens, rows, blocks, "cpu", max_query_tokens=max_query_tokens)
+    return Metadata.allocate(tokens, rows, blocks, "cpu", max_query_tokens=max_query_tokens)
 
 
 class FakePool:

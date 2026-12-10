@@ -10,7 +10,7 @@ import pytest
 import torch
 
 import hyperflare_recipes.recipes.mimo_v2.dflash as module
-from hyperflare_recipes.recipes.mimo_v2.state import DecoderMetadata
+from hyperflare_recipes.components.paged_batch import Metadata
 
 
 class FakeProjection:
@@ -105,7 +105,7 @@ def draft_context(*, layers=2, tokens=8, window=1024, projection=FakeProjection)
 def test_context_writes_slots_from_per_call_metadata():
     """The context computes draft window slots from each invocation's metadata."""
     context, pool = draft_context(layers=1, tokens=8, window=1024)
-    first, second = DecoderMetadata.allocate(8, 2, 4, "cpu"), DecoderMetadata.allocate(8, 2, 4, "cpu")
+    first, second = Metadata.allocate(8, 2, 4, "cpu"), Metadata.allocate(8, 2, 4, "cpu")
     first.positions.copy_(torch.tensor((100, 101, 102, 103, 104, 105, -1, -1)))
     first.starts.copy_(torch.tensor((95, 99)))
     first.lengths.copy_(torch.tensor((4, 2)))
@@ -125,7 +125,7 @@ def test_context_writes_slots_from_per_call_metadata():
 def test_context_accepts_the_three_argument_generation_call():
     """The generation and speculative round protocol supplies counts and metadata."""
     context, _ = draft_context(layers=1, tokens=4)
-    metadata = DecoderMetadata.allocate(4, 1, 4, "cpu")
+    metadata = Metadata.allocate(4, 1, 4, "cpu")
     context(torch.zeros((4, 32)), torch.tensor((1,)), metadata)
     assert context.stages[0][1].invocations == 1
 
@@ -139,7 +139,7 @@ def test_context_feeds_the_projected_kv_result_to_the_cache_writers():
     context cache.
     """
     context, _ = draft_context(layers=2, tokens=8, projection=NonZeroProjection)
-    metadata = DecoderMetadata.allocate(8, 2, 4, "cpu")
+    metadata = Metadata.allocate(8, 2, 4, "cpu")
     context(torch.zeros((8, 32)), torch.tensor((2, 2)), metadata)
     key, value, slots = context.stages[0][1].last
     assert torch.any(key != 0) and torch.any(value != 0)

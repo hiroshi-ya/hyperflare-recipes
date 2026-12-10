@@ -11,7 +11,7 @@ import pytest
 import torch
 
 from hyperflare_recipes.recipes.mimo_v2.decoder import PreparedFeedForward
-from hyperflare_recipes.recipes.mimo_v2.state import DecoderMetadata
+from hyperflare_recipes.components.paged_batch import Metadata
 
 
 class RecordingRouter:
@@ -100,7 +100,7 @@ def feed_forward(monkeypatch):
 
 def test_router_receives_each_invocation_valid_token_count(feed_forward):
     """The router and experts route with the metadata's live-token count."""
-    first, second = DecoderMetadata.allocate(8, 2, 4, "cpu"), DecoderMetadata.allocate(8, 2, 4, "cpu")
+    first, second = Metadata.allocate(8, 2, 4, "cpu"), Metadata.allocate(8, 2, 4, "cpu")
     first.live_counts.copy_(torch.tensor((5, 2)))
     second.live_counts.copy_(torch.tensor((8, 2)))
     hidden = torch.zeros((8, 128))
@@ -120,5 +120,5 @@ def test_dense_feed_forward_ignores_metadata(feed_forward):
     module.dense = RecordingMLP()
     module.router = module.experts = module.reduction = None
     hidden = torch.zeros((8, 128))
-    output = module.forward(hidden, DecoderMetadata.allocate(8, 2, 4, "cpu"))
+    output = module.forward(hidden, Metadata.allocate(8, 2, 4, "cpu"))
     assert torch.equal(output, hidden)
