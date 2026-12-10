@@ -328,8 +328,9 @@ class PreparedPagedAttention:
 class _FunctionalPagedAttention:
     def __init__(self, prepared):
         self.plan = prepared.plan
-        # Recipes read the prepared tuning scope through the functional wrapper
-        # the same way they read it from the prepared kernel.
+        # Callers and tests inspect the prepared tuning scope through the
+        # functional wrapper the same way they inspect it from the prepared
+        # kernel.
         self.tuning_page_count = prepared.tuning_page_count
         self.tma = prepared.tma is not None
         if self.tma:

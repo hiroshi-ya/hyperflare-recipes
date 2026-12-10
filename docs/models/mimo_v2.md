@@ -22,7 +22,8 @@ continuation rows, `--prompt-logprobs`, and
 - **Qualification after the prepared-forward migration:** `mimo-v2.6-flash-mopd`
   exports and serves at TP2 across two DGX Sparks over ConnectX-7 RoCEnante
   (72-graph catalog, all forwards compiled and captured, signed native core,
-  text requests verified; decode throughput is not formally measured). The CUDA
+  text requests verified; single-stream decode measures 37.12 tokens/s at
+  depth 0 and 44.75 tokens/s over a 65,536-token prefix). The CUDA
   execution suites pass on GB10 with `FLARE_RUN_CUDA_TESTS=1`:
   `tests/components/test_paged_attention_cuda.py -k mimo_v2` (3 passed) and
   `tests/recipes/test_mimo_v2_window.py` plus
@@ -34,10 +35,12 @@ continuation rows, `--prompt-logprobs`, and
   superseded by Flash MOPD for this deployment.
 - **DGX Spark TP2 (`mimo-v2.6-flash-mopd`):** Exceeds one Spark's DRAM; runs TP2
   across two Sparks over ConnectX-7 RoCEnante (rank 0 hub cache must hold the
-  checkpoint including `dflash/`). Native loading takes 84.2 GiB per rank with
-  the KV cache sized at load; the declared per-rank scratch costs are Flash RL's
-  measured budgets, which Flash MOPD shares because its tensors match Flash
-  RL's in count, shape, dtype, and shard count, while the 84.2 GiB per rank is
-  Flash MOPD's own TP2 loading measurement; image requests are unqualified on
-  GB10.
+  checkpoint including `dflash/`). At TP2 concurrency 4 with 4,096-token
+  chunks on GB10, native loading takes 84.2 GiB per rank with the KV cache
+  sized at load; the declared per-rank scratch costs are Flash RL's measured
+  budgets, which Flash MOPD shares because its tensors match Flash RL's in
+  count, shape, dtype, and shard count, while the 84.2 GiB per rank is Flash
+  MOPD's own TP2 loading measurement; single-host PCIe TP
+  (`_FusedDecoderLayer`) was not exercised on the cross-host RoCE runs, and
+  image requests are unqualified on GB10.
 - **Flags:** `--native-dense-activations`.

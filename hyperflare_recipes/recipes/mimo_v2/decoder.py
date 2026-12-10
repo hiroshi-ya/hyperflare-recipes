@@ -287,4 +287,4 @@ class PreparedDecoder:
             layer.self_attn.commit(counts, record, metadata)
 
     def scratch_tensors(self):
-        return *(layer.self_attn.scratch_tensors() for layer in self.layers),
+        return ()
