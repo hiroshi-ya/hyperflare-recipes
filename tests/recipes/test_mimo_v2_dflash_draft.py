@@ -41,8 +41,10 @@ class FakeHead:
 class FakeDraftAttention:
     def __init__(self, *args, **kwargs):
         self.calls = []
+        self.functional_calls = 0
 
     def functional(self, *, session):
+        self.functional_calls += 1
         return self
 
     def __call__(self, hidden, metadata):
@@ -245,5 +247,4 @@ def test_draft_functional_drops_scratch_and_releases_layers():
     prepared.functional(session=None)
     assert prepared.scratch is None
     assert prepared.release_outputs() is prepared
-    assert all(layer.self_attn.functional_calls if hasattr(layer.self_attn, "functional_calls") else True
-               for layer in prepared.layers)
+    assert all(layer.self_attn.functional_calls >= 1 for layer in prepared.layers)

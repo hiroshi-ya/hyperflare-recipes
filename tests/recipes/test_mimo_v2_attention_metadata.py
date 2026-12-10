@@ -47,8 +47,10 @@ class RecordingKernel:
 
     def __call__(self, q, **operands):
         self.invocations = (*getattr(self, "invocations", ()), operands)
-        # The prepared kernel's output: [tokens, local heads, value_dim].
-        heads, head_dim = self.arguments[0].shape[1], self.arguments[0].shape[2]
+        # The prepared kernel's output: [tokens, local heads, value_dim], read
+        # from the kernel-output declaration example rather than the query's
+        # key width.
+        heads, head_dim = self.arguments[0].shape[1], self.arguments[6].shape[2]
         return torch.zeros((q.shape[0], heads, head_dim))
 
 

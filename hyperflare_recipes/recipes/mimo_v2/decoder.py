@@ -58,7 +58,7 @@ class Scratch:
             zeros(samples, c["vocab_size"]))
 
     def rows(self, tokens, samples):
-        return type(self)(self.embedding[:tokens], self.normalized[:tokens], self.attention.rows(tokens),
+        return type(self)(self.embedding[:tokens], self.normalized[:tokens], self.attention,
             self.dense.rows(tokens), self.router_logits[:tokens], self.router.rows(tokens), self.reduced[:tokens],
             self.hidden[:samples], self.local_logits[:samples], self.logits[:samples])
 

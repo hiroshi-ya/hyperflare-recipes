@@ -87,9 +87,6 @@ class AttentionScratch:
                    zeros(rows, dtype=torch.int32),
                    zeros(widest_pages, dtype=torch.int32) if widest_pages else None)
 
-    def rows(self, tokens):
-        return self
-
     def for_kv_heads(self, kv_heads):
         """View the window staging at one layer's local head count over the leading bytes of each buffer.
 
@@ -262,8 +259,9 @@ class PreparedAttention(torch.nn.Module):
         query = torch.empty((tokens, self.heads, a.key_dim), dtype=torch.bfloat16, device=device)
         key = torch.empty((tokens, self.kv_heads, a.key_dim), dtype=torch.bfloat16, device=device)
         value = torch.empty((tokens, self.kv_heads, a.value_dim), dtype=torch.bfloat16, device=device)
-        query.copy_(self._rotary(torch.cat(chunks_q, -1).view_as(query), *self._angles(m)))
-        key.copy_(self._rotary(torch.cat(chunks_k, -1).view_as(key), *self._angles(m)))
+        cos, sin = self._angles(m)
+        query.copy_(self._rotary(torch.cat(chunks_q, -1).view_as(query), cos, sin))
+        key.copy_(self._rotary(torch.cat(chunks_k, -1).view_as(key), cos, sin))
         projected_value = torch.cat(chunks_v, -1).view_as(value)
         value.copy_(projected_value if self.value_scale is None else projected_value * self.value_scale)
         # Staging destinations are invocation-local values: the kernel and writers
@@ -274,8 +272,8 @@ class PreparedAttention(torch.nn.Module):
             columns = (m.positions.clamp_min(0) // PAGE_TOKENS).clamp(max=m.token_page_table.shape[1] - 1)
             rows = torch.arange(m.positions.numel(), device=m.positions.device)
             token_pages = m.token_page_table[rows, columns]
-            slots.copy_(torch.where(m.positions >= 0, token_pages.long() * PAGE_TOKENS
-                                        + m.positions.remainder(PAGE_TOKENS), -1))
+            slots.copy_(torch.where((m.positions >= 0) & (token_pages >= 0),
+                token_pages.long() * PAGE_TOKENS + m.positions.remainder(PAGE_TOKENS), -1))
             lengths.copy_((m.starts + m.lengths).int())
             pages, query_start_loc = m.page_table, m.query_start_loc
         elif self.mode == "decode":
