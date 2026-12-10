@@ -153,7 +153,10 @@ def test_functional_releases_projection_examples_but_keeps_slots():
     released = context.functional(session=None)
     assert released is context
     assert context.release_outputs() is context
-    # The slots and staged key/value keep their storage; the projected rows are gone.
+    # The slots and staged key/value keep their storage; the projection examples
+    # are construction-only and never reach the retained scratch.
     assert context.slots.shape == (8,)
     scratch = context.scratch_tensors()
-    assert len(scratch) == 4
+    assert len(scratch) == 3
+    assert not hasattr(context, "local") and not hasattr(context, "projected")
+    assert not hasattr(context, "kv")

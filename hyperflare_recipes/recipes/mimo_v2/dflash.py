@@ -41,16 +41,17 @@ class PreparedContext:
         hidden = c.text["hidden_size"]
         # Declaration examples: the projections and gather read their shapes from
         # these tensors at preparation, and every invocation allocates its own
-        # projected rows.
-        self.local = torch.zeros((tokens, hidden // weights.shard.world_size), dtype=auxiliary.dtype, device=device)
-        self.projected = torch.zeros((tokens, hidden), dtype=auxiliary.dtype, device=device)
-        self.project = UnquantizedProjection(auxiliary, weights.draft.projection, self.local,
+        # rows. Functionalization unbinds the members' outputs, so the examples
+        # stay construction-only and are not retained on the context.
+        local = torch.zeros((tokens, hidden // weights.shard.world_size), dtype=auxiliary.dtype, device=device)
+        projected = torch.zeros((tokens, hidden), dtype=auxiliary.dtype, device=device)
+        self.project = UnquantizedProjection(auxiliary, weights.draft.projection, local,
                                              session=session, name=name + ".project").functional(session=session)
-        self.gather = PreparedAllGather(self.local, self.projected, runtime=runtime, coordinator=coordinator,
+        self.gather = PreparedAllGather(local, projected, runtime=runtime, coordinator=coordinator,
                                        session=session, name=name + ".gather").functional(session=session)
         self.norm = canonical_norm(Qwen3RMSNorm, weights.draft.hidden_norm, c.text["rms_norm_eps"])
-        self.kv = torch.zeros((tokens, weights.draft.context_kv.shape[0]), dtype=auxiliary.dtype, device=device)
-        self.project_kv = UnquantizedProjection(self.projected, weights.draft.context_kv, self.kv,
+        kv = torch.zeros((tokens, weights.draft.context_kv.shape[0]), dtype=auxiliary.dtype, device=device)
+        self.project_kv = UnquantizedProjection(projected, weights.draft.context_kv, kv,
                                                session=session, name=name + ".kv").functional(session=session)
         self.key = torch.zeros((tokens, kv_heads, a.key_dim), dtype=auxiliary.dtype, device=device)
         self.value = torch.zeros((tokens, kv_heads, a.value_dim), dtype=auxiliary.dtype, device=device)
@@ -100,7 +101,10 @@ class PreparedContext:
             writer(self.key, self.value, self.slots)
 
     def scratch_tensors(self):
-        return (self.kv, self.key, self.value, self.slots)
+        # The projection examples are construction-only; the retained staging
+        # rows and slots are the per-call destinations the writers and the
+        # speculative round read.
+        return (self.key, self.value, self.slots)
 
 
 @dataclass(frozen=True)
@@ -186,8 +190,8 @@ class DraftAttention(torch.nn.Module):
         self.output = UnquantizedProjection(attended.flatten(1), weights.output, partial,
                                             session=session, name=name + ".output").functional(session=session)
         self.output_width = partial.shape[-1]
-        self.reduced = torch.empty_like(partial)
-        self.reduce = PreparedAllReduce(partial, self.reduced, runtime=runtime, coordinator=coordinator,
+        reduced = torch.empty_like(partial)
+        self.reduce = PreparedAllReduce(partial, reduced, runtime=runtime, coordinator=coordinator,
                                        session=session, name=name + ".reduce").functional(session=session)
 
     def functional(self, *, session):
