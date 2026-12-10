@@ -21,7 +21,6 @@ from .pool import PAGE_TOKENS
 class AttentionScratch:
     window_key: torch.Tensor
     window_value: torch.Tensor
-    projected: dict
     query: torch.Tensor
     kernel_output: torch.Tensor
     partial: torch.Tensor
@@ -58,11 +57,6 @@ class AttentionScratch:
         window = max(a.window for a in geometries)
         pages = max((tokens + max(window, 0) + PAGE_TOKENS - 1) // PAGE_TOKENS,
                     requests * ((max(window, 0) + 8 + PAGE_TOKENS - 1) // PAGE_TOKENS))
-        projected = {}
-        for kind in {("swa" if a.window > 0 else "full") for a in geometries}:
-            kind_geometry = next(a for a in geometries if ("swa" if a.window > 0 else "full") == kind)
-            chunks = config.qkv_chunks(geometries.index(kind_geometry), shard)
-            projected[kind] = zeros(tokens, sum(chunk.padded_rows for chunk in chunks))
         # The cache-write slots are per token (one destination row per projected
         # token, absent rows marked -1) and the kernel lengths are per request;
         # their declaration examples carry the widest token count and request
@@ -81,7 +75,6 @@ class AttentionScratch:
                            rows * ((max(window, 0) + 8 + PAGE_TOKENS - 1) // PAGE_TOKENS))
         return cls(zeros(pages, PAGE_TOKENS, kv_heads, geometry.key_dim, dtype=torch.float8_e4m3fn),
                    zeros(pages, PAGE_TOKENS, kv_heads, geometry.value_dim, dtype=torch.float8_e4m3fn),
-                   projected,
                    zeros(tokens, heads, geometry.key_dim),
                    zeros(tokens, heads, geometry.value_dim),
                    zeros(tokens, config.text["hidden_size"]),
@@ -158,13 +151,11 @@ class PreparedAttention(torch.nn.Module):
         self.tokens = source.shape[0]
         # Declaration examples: the kernel and projections read their shapes from
         # these shared tensors at preparation, and every forward allocates its own
-        # temporaries with the same shapes. Each layer views its kind's prefix of
-        # the shared buffers, which one rank holds once instead of per layer per
-        # graph. They retain no per-forward values.
-        kind = "swa" if self.geometry.window > 0 else "full"
+        # temporaries with the same shapes. One rank holds one copy of each shape
+        # instead of one per layer per graph, and every layer views its prefix.
+        # They retain no per-forward values.
         local = self.geometry.local(shard)
         self.projection = BlockFP8Projection(source, weights.qkv, session=session, name=name + ".qkv")
-        projected = scratch.projected[kind][:self.tokens]
         attended = scratch.kernel_output[:self.tokens]
         partial = scratch.partial[:self.tokens]
         if isinstance(weights.output, BlockFP8Weight):
