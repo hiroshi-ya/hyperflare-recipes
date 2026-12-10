@@ -22,14 +22,16 @@ continuation rows, `--prompt-logprobs`, and
 - **Qualification after the prepared-forward migration:** `mimo-v2.6-flash-mopd`
   exports and serves at TP2 across two DGX Sparks over ConnectX-7 RoCEnante
   (72-graph catalog, all forwards compiled and captured, signed native core,
-  text requests verified; single-stream decode measures about 40 tokens/s with
-  the recommended sampling). The CUDA execution suites pass on GB10:
+  text requests verified; decode throughput is not formally measured). The CUDA
+  execution suites pass on GB10 with `FLARE_RUN_CUDA_TESTS=1`:
   `tests/components/test_paged_attention_cuda.py -k mimo_v2` (3 passed) and
   `tests/recipes/test_mimo_v2_window.py` plus
-  `tests/recipes/test_mimo_v2_vision_cuda.py` (17 passed, 2 skipped — unrun
-  checks). `mimo-v2.6-pro-mopd` and `mimo-v2.6-flash-rl` share the recipe code
-  but have not been verified through export and serving on it; Pro MOPD exceeds
-  two Sparks' DRAM and Flash RL is superseded by Flash MOPD for this deployment.
+  `tests/recipes/test_mimo_v2_vision_cuda.py` (20 passed, 2 skipped — unrun
+  checks; the vision suite's skipped cases require the Pro MOPD checkpoint,
+  which is unavailable on the GB10 hosts). `mimo-v2.6-pro-mopd` and
+  `mimo-v2.6-flash-rl` share the recipe code but have not been verified through
+  export and serving on it; Pro MOPD exceeds two Sparks' DRAM and Flash RL is
+  superseded by Flash MOPD for this deployment.
 - **DGX Spark TP2 (`mimo-v2.6-flash-mopd`):** Exceeds one Spark's DRAM; runs TP2
   across two Sparks over ConnectX-7 RoCEnante (rank 0 hub cache must hold the
   checkpoint including `dflash/`). Native loading takes 85.5 GiB per rank with
