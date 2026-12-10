@@ -186,7 +186,7 @@ def test_auxiliary_taps_target_layers_per_call(monkeypatch):
 
 def test_functional_drops_decoder_state_and_releases_layers(monkeypatch):
     """Functionalization unbinds the embedding and head and drops scratch/metadata."""
-    d = decoder(monkeypatch)
+    d = decoder(monkeypatch, target_layers=(0, 1))
     metadata = Metadata.allocate(8, 2, 4, "cpu")
     d(metadata)
     released = d.functional(session=None)
@@ -196,9 +196,9 @@ def test_functional_drops_decoder_state_and_releases_layers(monkeypatch):
     assert all(layer.self_attn.functional_calls == 1 and layer.mlp.functional_calls == 1
                for layer in d.layers)
     assert d.scratch is None and d.metadata is None
-    # The construction-only auxiliary example frees with the decoder state; the
-    # draft context reads the tap width, which survives as an integer.
-    assert d.auxiliary is None and d.auxiliary_width == 0
+    # A non-zero tap's construction-only auxiliary example frees with the decoder
+    # state; the draft context reads the tap width, which survives as an integer.
+    assert d.auxiliary is None and d.auxiliary_width == 16
     assert d.release_outputs() is d
 
 

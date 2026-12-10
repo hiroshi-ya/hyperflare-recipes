@@ -69,11 +69,6 @@ class AttentionScratch:
         # full layers pass the request's own per-call table, so no pages example
         # exists there.
         rows = max(requests, 1)
-        # Verification packs at most eight draft tokens per request (the config
-        # validates block_size <= 8), so the widest windowed page table covers
-        # that width's staged pages.
-        widest_pages = max((tokens + max(window, 0) + PAGE_TOKENS - 1) // PAGE_TOKENS,
-                           rows * ((max(window, 0) + 8 + PAGE_TOKENS - 1) // PAGE_TOKENS))
         return cls(zeros(pages, PAGE_TOKENS, kv_heads, geometry.key_dim, dtype=torch.float8_e4m3fn),
                    zeros(pages, PAGE_TOKENS, kv_heads, geometry.value_dim, dtype=torch.float8_e4m3fn),
                    zeros(tokens, heads, geometry.key_dim),
@@ -86,7 +81,7 @@ class AttentionScratch:
                    zeros(tokens, kv_heads, geometry.value_dim),
                    zeros(tokens, dtype=torch.int64).fill_(-1),
                    zeros(rows, dtype=torch.int32),
-                   zeros(widest_pages, dtype=torch.int32) if widest_pages else None)
+                   zeros(pages, dtype=torch.int32) if pages else None)
 
     def for_kv_heads(self, kv_heads):
         """View the window staging at one layer's local head count over the leading bytes of each buffer.
@@ -152,7 +147,6 @@ class PreparedAttention(torch.nn.Module):
         # temporaries with the same shapes. One rank holds one copy of each shape
         # instead of one per layer per graph, and every layer views its prefix.
         # They retain no per-forward values.
-        local = self.geometry.local(shard)
         self.projection = BlockFP8Projection(source, weights.qkv, session=session, name=name + ".qkv")
         attended = scratch.kernel_output[:self.tokens]
         partial = scratch.partial[:self.tokens]
@@ -226,7 +220,7 @@ class PreparedAttention(torch.nn.Module):
                                  int(pool.memory_capacity[0].item()))
         else:
             tuning_page_count = int(pool.memory_capacity[1].item())
-        query = scratch.query[:self.tokens, :local[0]]
+        query = scratch.query[:self.tokens, :self.heads]
         kernel_output = scratch.kernel_output[:self.tokens]
         self.attention = PreparedPagedAttention(query, key, value, pages, scratch.lengths[:metadata.lengths.numel()],
             metadata.query_start_loc, kernel_output, sink=weights.sink, mode=mode, window=window,
@@ -334,11 +328,11 @@ class PreparedAttention(torch.nn.Module):
     def functional(self, *, session):
         """Return attention whose per-forward temporaries are invocation-local.
 
-        The window staging, retained verification KV, and cache-write slots stay
-        explicit: their lifetimes cross the staged-attention, cache-write, and
-        commit calls within one forward. The scratch reference stays bound — the
-        forward reads the shared window staging from it — and only the
-        projections' outputs unbind to invocation-local values.
+        The window staging and cache-write slots stay explicit: their lifetimes
+        cross the staged-attention, cache-write, and commit calls within one
+        forward. The scratch reference stays bound — the forward reads the
+        shared window staging from it — and only the projections' outputs unbind
+        to invocation-local values.
         """
         self.projection.functional(session=session)
         self.output_projection.functional(session=session)

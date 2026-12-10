@@ -131,6 +131,16 @@ def test_mixed_batch_helpers_and_batch_inputs_allocation():
     assert "prefill_positions" in mixed_forward_inputs(rotary_in)
     assert "prefill_positions" not in non_mixed_forward_inputs(rotary_in, exclude=("prefill_positions",))
 
+    from ignition.preparation import contract as c
+
+    inputs = {"decode": c.text_inputs("decode"), "mixed": c.text_inputs("mixed")}
+    mixed_contract_inputs(inputs, world_size=1)
+    assert "token_ids" not in inputs["decode"]
+    assert inputs["mixed"]["token_ids"]["source"] == p.PROMPT_TOKEN
+    assert inputs["mixed"]["token_ids"]["indexing"] == p.PACKED_TOKEN
+    assert inputs["mixed"]["prefill_row"]["source"] == p.PREFILL_ROW
+    assert inputs["mixed"]["prefill_row"]["indexing"] == p.SCALAR
+
 
 def test_batch_inputs_persistent_backing_is_wired_through(monkeypatch):
     """The persistent flag backs every upload with persistent storage; the default does not.
@@ -149,7 +159,7 @@ def test_batch_inputs_persistent_backing_is_wired_through(monkeypatch):
         return torch.zeros(shape, dtype=dtype, device=device or "cpu")
 
     monkeypatch.setattr(persistent, "persistent_zeros", recording_zeros)
-    plain = BatchInputs.allocate(64, 4, "cpu", capacity=4)
+    BatchInputs.allocate(64, 4, "cpu", capacity=4)
     assert not allocated
     BatchInputs.allocate(64, 4, "cpu", capacity=4, persistent=True)
     expected = [((4, 8), torch.int64), ((4,), torch.int32), ((4,), torch.int64), ((1,), torch.int32),
@@ -160,16 +170,6 @@ def test_batch_inputs_persistent_backing_is_wired_through(monkeypatch):
     assert Counter(allocated) == Counter(expected + [((64, 3), torch.int64)])
     monkeypatch.undo()
     assert persistent.persistent_zeros is not recording_zeros
-
-    from ignition.preparation import contract as c
-
-    inputs = {"decode": c.text_inputs("decode"), "mixed": c.text_inputs("mixed")}
-    mixed_contract_inputs(inputs, world_size=1)
-    assert "token_ids" not in inputs["decode"]
-    assert inputs["mixed"]["token_ids"]["source"] == p.PROMPT_TOKEN
-    assert inputs["mixed"]["token_ids"]["indexing"] == p.PACKED_TOKEN
-    assert inputs["mixed"]["prefill_row"]["source"] == p.PREFILL_ROW
-    assert inputs["mixed"]["prefill_row"]["indexing"] == p.SCALAR
 
 
 def test_gemma4_packed_prefill_and_mixed_config_and_contract(tmp_path):

@@ -67,7 +67,6 @@ class PreparedFeedForward(torch.nn.Module):
     def __init__(self, weights, config, scratch, *, runtime, coordinator, session, name, workspace,
                  num_valid_tokens=None, reduce_output=True):
         super().__init__()
-        self.scratch = scratch
         # The construction value declares the routing plan's valid-token mode; every
         # invocation passes its own packed span's count from the forward's metadata.
         self.has_valid_tokens = num_valid_tokens is not None
@@ -131,8 +130,7 @@ class _FusedDecoderLayer:
             eps=epsilon, session=session, name=name + ".input_norm").functional() if first else None)
         # The attention and feed-forward outputs are per-call values; the fused
         # reduce-norm collectives take them as invocation sources and allocate their
-        # normalized results inside the forward. The running residual stays in the
-        # decoder's persistent embedding row storage. The reduce-norm's source
+        # normalized results inside the forward. The reduce-norm's source
         # declaration shares the attention scratch's o_proj example instead of one
         # fresh tensor per fused layer per graph.
         attended = scratch.attention.partial[:scratch.embedding.shape[0]]
