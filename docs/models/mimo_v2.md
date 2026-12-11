@@ -22,8 +22,8 @@ continuation rows, `--prompt-logprobs`, and
 - **Qualification after the prepared-forward migration:** `mimo-v2.6-flash-mopd`
   exports and serves at TP2 across two DGX Sparks over ConnectX-7 RoCEnante
   (72-graph catalog, all forwards compiled and captured, signed native core,
-  text requests verified; single-stream decode measures 37.12 tokens/s at
-  depth 0 and 44.75 tokens/s over a 65,536-token prefix). The CUDA
+  text and image requests verified; single-stream decode measures 37.12
+  tokens/s at depth 0 and 44.75 tokens/s over a 65,536-token prefix). The CUDA
   execution suites pass on GB10 with `FLARE_RUN_CUDA_TESTS=1`:
   `tests/components/test_paged_attention_cuda.py -k mimo_v2` (3 passed) and
   `tests/recipes/test_mimo_v2_window.py` plus
@@ -41,6 +41,5 @@ continuation rows, `--prompt-logprobs`, and
   budgets, which Flash MOPD shares because its tensors match Flash RL's in
   count, shape, dtype, and shard count, while the 84.2 GiB per rank is Flash
   MOPD's own TP2 loading measurement; single-host PCIe TP
-  (`_FusedDecoderLayer`) was not exercised on the cross-host RoCE runs, and
-  image requests are unqualified on GB10.
+  (`_FusedDecoderLayer`) was not exercised on the cross-host RoCE runs.
 - **Flags:** `--native-dense-activations`.
