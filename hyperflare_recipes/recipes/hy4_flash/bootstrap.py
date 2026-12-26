@@ -1007,7 +1007,11 @@ def _prepare_rank_after_tables(
             vision_prefill,
             feature_pool,
         ),
-        close_resources=tuple(c for c in (scoring, grammar_delivery, tables) if c is not None),
+        # Staged BF16-to-FP8/NVFP4 Engram tables are source files for native core
+        # assembly, which runs after PreparedModel.close() releases preparation
+        # resources. Keep Tables out of the eager close list; its temporary
+        # directory cleans up when the prepared model is released.
+        close_resources=tuple(c for c in (scoring, grammar_delivery) if c is not None),
     )
 
 
